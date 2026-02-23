@@ -316,6 +316,7 @@ export default function HomeScreen() {
             barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
             onBarcodeScanned={scanned ? undefined : handleBarCodeScanned}
             videoQuality="1080p"
+            autofocus="on"
           />
           <View style={styles.scannerOverlay}>
             <View style={styles.overlayTop}>
