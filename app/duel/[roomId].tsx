@@ -418,21 +418,17 @@ export default function DuelScreen() {
                         </Text>
                     </View>
                 </View>
-            </View>
-
-            {/* Question */}
-            <Animated.View style={[{ alignItems: "center", marginBottom: 60 }, questionAnimStyle]}>
-                <Text style={{ color: "#22cc88", fontSize: 12, fontWeight: "800", textTransform: "uppercase", letterSpacing: 1.5, marginBottom: 8 }}>
-                    Solve Now
-                </Text>
-                <Text style={{ color: "#fff", fontSize: 48, fontWeight: "900", textAlign: "center", letterSpacing: 2 }}>
-                    {currentQuestion.expression}
-                </Text>
-
-                {/* Progress Bar under equation */}
                 <View style={{ width: "40%", height: 4, backgroundColor: "#27272a", borderRadius: 2, marginTop: 12, overflow: "hidden" }}>
                     <Animated.View style={[{ height: "100%", backgroundColor: isUrgent ? "#ef4444" : "#22cc88", borderRadius: 2 }, progressBarStyle]} />
                 </View>
+            </View>
+
+
+            {/* Question */}
+            <Animated.View style={[{ alignItems: "center", marginBottom: 60 }, questionAnimStyle]}>
+                <Text style={{ color: "#fff", fontSize: 48, fontWeight: "900", textAlign: "center", letterSpacing: 2 }}>
+                    {currentQuestion.expression}
+                </Text>
             </Animated.View>
 
             {/* Options Grid */}
