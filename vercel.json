@@ -1,12 +1,12 @@
 {
-    "buildCommand": "expo export -p web",
+    "buildCommand": "npx expo export -p web",
     "outputDirectory": "dist",
-    "devCommand": "expo",
+    "devCommand": "npx expo",
     "cleanUrls": true,
-    "framework": null,
+    "trailingSlash": false,
     "rewrites": [
         {
-            "source": "/(.*)",
+            "source": "/((?!_expo/static|.*\\..*).*)",
             "destination": "/index.html"
         }
     ]
