@@ -1,15 +1,11 @@
 {
     "buildCommand": "npx expo export -p web",
     "outputDirectory": "dist",
-    "cleanUrls": true,
-    "rewrites": [
+    "routes": [
         {
-            "source": "/(lobby|duel)/:path*",
-            "destination": "/index.html"
-        },
-        {
-            "source": "/((?!assets/).*)",
-            "destination": "/index.html"
+            "src": "/[^.]+",
+            "dest": "/",
+            "status": 200
         }
     ]
 }
