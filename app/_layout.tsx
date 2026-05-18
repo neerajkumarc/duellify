@@ -13,11 +13,11 @@ const customDark = {
   ...DarkTheme,
   colors: {
     ...DarkTheme.colors,
-    background: "#000",
-    card: "#09090b",
-    text: "#f0f0f0",
-    border: "#27272a",
-    primary: "#22cc88",
+    background: "#0f172a",
+    card: "#1e293b",
+    text: "#f8fafc",
+    border: "#334155",
+    primary: "#a3e635",
   },
 };
 
@@ -37,7 +37,7 @@ export default function RootLayout() {
           <Stack
             screenOptions={{
               headerShown: false,
-              contentStyle: { backgroundColor: "#000" },
+              contentStyle: { backgroundColor: "#0f172a" },
               animation: "slide_from_right",
             }}
           >
@@ -56,17 +56,17 @@ export default function RootLayout() {
 const styles = StyleSheet.create({
   outerContainer: {
     flex: 1,
-    backgroundColor: "#000", // Background color for the area outside the 768px container
+    backgroundColor: "#0f172a", // Background color for the area outside the 768px container
     alignItems: "center",
   },
   innerContainer: {
     flex: 1,
     width: "100%",
     maxWidth: 768,
-    backgroundColor: "#000",
+    backgroundColor: "#0f172a",
     // Adding a subtle border on web to distinguish the container
     ...(Platform.OS === 'web' ? {
-      borderColor: "#27272a",
+      borderColor: "#334155",
     } : {}),
   }
 });

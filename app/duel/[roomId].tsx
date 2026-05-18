@@ -138,7 +138,7 @@ export default function DuelScreen() {
                 const points = 10 * streakBonus;
                 setScore((s) => s + points);
                 setStreak((s) => s + 1);
-                setFeedbackColor("#22cc88");
+                setFeedbackColor("#a3e635");
 
                 // Haptic
                 if (Platform.OS !== "web") {
@@ -156,7 +156,7 @@ export default function DuelScreen() {
                 // Wrong answer: deduct 3 points (min 0) and reset streak
                 setScore((s) => Math.max(0, s - 3));
                 setStreak(0);
-                setFeedbackColor("#ff4444");
+                setFeedbackColor("#ef4444");
 
                 if (Platform.OS !== "web") {
                     try {
@@ -183,7 +183,7 @@ export default function DuelScreen() {
                     withTiming(0.9, { duration: 50 }),
                     withSpring(1, { damping: 8 })
                 );
-            }, 500); // 500ms delay
+            }, 600); // 600ms delay for better animation feel
         },
         [phase, currentQuestion, questionIndex, seed, streak, selectedOption]
     );
@@ -206,7 +206,7 @@ export default function DuelScreen() {
             <View
                 style={{
                     flex: 1,
-                    backgroundColor: "#000",
+                    backgroundColor: "#0f172a",
                     justifyContent: "center",
                     alignItems: "center",
                 }}
@@ -218,10 +218,13 @@ export default function DuelScreen() {
                 >
                     <Text
                         style={{
-                            fontSize: 120,
+                            fontSize: 160,
                             fontWeight: "900",
-                            color: "#22cc88",
+                            color: "#a3e635",
                             textAlign: "center",
+                            textShadowColor: "rgba(163, 230, 53, 0.5)",
+                            textShadowOffset: { width: 0, height: 4 },
+                            textShadowRadius: 20,
                         }}
                     >
                         {countdownValue}
@@ -229,13 +232,15 @@ export default function DuelScreen() {
                 </Animated.View>
                 <Text
                     style={{
-                        color: "#71717a",
-                        fontSize: 18,
-                        fontWeight: "600",
+                        color: "#94a3b8",
+                        fontSize: 24,
+                        fontWeight: "900",
                         marginTop: 16,
+                        textTransform: "uppercase",
+                        letterSpacing: 4,
                     }}
                 >
-                    Get Ready...
+                    Get Ready!
                 </Text>
             </View>
         );
@@ -251,21 +256,21 @@ export default function DuelScreen() {
             <View
                 style={{
                     flex: 1,
-                    backgroundColor: "#000",
+                    backgroundColor: "#0f172a",
                     justifyContent: "center",
                     alignItems: "center",
                     paddingHorizontal: 32,
                 }}
             >
-                <Animated.View entering={ZoomIn.springify()}>
-                    <Text style={{ fontSize: 64, textAlign: "center", marginBottom: 8 }}>
-                        {tied ? "🤝" : won ? "🏆" : "😔"}
+                <Animated.View entering={ZoomIn.springify()} style={{ alignItems: "center" }}>
+                    <Text style={{ fontSize: 80, textAlign: "center", marginBottom: 16 }}>
+                        {tied ? "🤝" : won ? "🏆" : "💥"}
                     </Text>
                     <Text
                         style={{
-                            fontSize: 36,
+                            fontSize: 48,
                             fontWeight: "900",
-                            color: tied ? "#f59e0b" : won ? "#22cc88" : "#ef4444",
+                            color: tied ? "#facc15" : won ? "#a3e635" : "#ef4444",
                             textAlign: "center",
                         }}
                     >
@@ -276,75 +281,82 @@ export default function DuelScreen() {
                 {/* Score Cards */}
                 <Animated.View
                     entering={FadeInUp.delay(300).springify()}
-                    style={{ width: "100%", maxWidth: 340, marginTop: 40, gap: 12 }}
+                    style={{ width: "100%", maxWidth: 340, marginTop: 40, gap: 16 }}
                 >
                     {/* Your Score */}
                     <View
                         style={{
-                            backgroundColor: "#18181b",
-                            borderRadius: 16,
-                            padding: 20,
+                            backgroundColor: "#1e293b",
+                            borderRadius: 24,
+                            padding: 24,
                             flexDirection: "row",
                             justifyContent: "space-between",
                             alignItems: "center",
-                            borderWidth: 1.5,
-                            borderColor: won || tied ? "#22cc88" : "#27272a",
+                            borderWidth: 2,
+                            borderColor: won || tied ? "#a3e635" : "#334155",
+                            borderBottomWidth: 8,
+                            borderBottomColor: won || tied ? "#65a30d" : "#404040",
                         }}
                     >
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-                            <Text style={{ fontSize: 24 }}>🧑</Text>
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 16 }}>
+                            <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: "rgba(163, 230, 53, 0.2)", justifyContent: "center", alignItems: "center", borderWidth: 2, borderColor: "#a3e635" }}>
+                                <Text style={{ fontSize: 24 }}>🧑</Text>
+                            </View>
                             <View>
-                                <Text style={{ color: "#fff", fontSize: 16, fontWeight: "700" }}>{name}</Text>
-                                <Text style={{ color: "#71717a", fontSize: 12 }}>{questionsAnswered} questions</Text>
+                                <Text style={{ color: "#f8fafc", fontSize: 20, fontWeight: "900" }}>{name}</Text>
+                                <Text style={{ color: "#94a3b8", fontSize: 14, fontWeight: "600" }}>{questionsAnswered} qs</Text>
                             </View>
                         </View>
-                        <Text style={{ color: "#fff", fontSize: 32, fontWeight: "900" }}>{score}</Text>
+                        <Text style={{ color: "#f8fafc", fontSize: 40, fontWeight: "900" }}>{score}</Text>
                     </View>
 
                     {/* Opponent Score */}
                     <View
                         style={{
-                            backgroundColor: "#18181b",
-                            borderRadius: 16,
-                            padding: 20,
+                            backgroundColor: "#1e293b",
+                            borderRadius: 24,
+                            padding: 24,
                             flexDirection: "row",
                             justifyContent: "space-between",
                             alignItems: "center",
-                            borderWidth: 1.5,
-                            borderColor: !won && !tied ? "#ef4444" : "#27272a",
+                            borderWidth: 2,
+                            borderColor: !won && !tied ? "#ec4899" : "#334155",
+                            borderBottomWidth: 8,
+                            borderBottomColor: !won && !tied ? "#be185d" : "#404040",
                         }}
                     >
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-                            <Text style={{ fontSize: 24 }}>👤</Text>
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 16 }}>
+                            <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: "rgba(236, 72, 153, 0.2)", justifyContent: "center", alignItems: "center", borderWidth: 2, borderColor: "#ec4899" }}>
+                                <Text style={{ fontSize: 24 }}>👤</Text>
+                            </View>
                             <View>
-                                <Text style={{ color: "#fff", fontSize: 16, fontWeight: "700" }}>{opponent?.name || "Opponent"}</Text>
-                                <Text style={{ color: "#71717a", fontSize: 12 }}>{opponent?.questionsAnswered ?? 0} questions</Text>
+                                <Text style={{ color: "#f8fafc", fontSize: 20, fontWeight: "900" }}>{opponent?.name || "Opponent"}</Text>
+                                <Text style={{ color: "#94a3b8", fontSize: 14, fontWeight: "600" }}>{opponent?.questionsAnswered ?? 0} qs</Text>
                             </View>
                         </View>
-                        <Text style={{ color: "#fff", fontSize: 32, fontWeight: "900" }}>{opponentScore}</Text>
+                        <Text style={{ color: "#f8fafc", fontSize: 40, fontWeight: "900" }}>{opponentScore}</Text>
                     </View>
                 </Animated.View>
 
-                {/* Go  back */}
+                {/* Go back */}
                 <Animated.View
                     entering={FadeInUp.delay(600).springify()}
-                    style={{ width: "100%", maxWidth: 340, marginTop: 32 }}
+                    style={{ width: "100%", maxWidth: 340, marginTop: 40 }}
                 >
-                    <TouchableOpacity onPress={() => router.replace("/")} activeOpacity={0.85}>
+                    <TouchableOpacity onPress={() => router.replace("/")} activeOpacity={0.7}>
                         <View
                             style={{
-                                backgroundColor: "#22cc88",
-                                borderRadius: 16,
-                                paddingVertical: 18,
+                                backgroundColor: "#a3e635",
+                                borderRadius: 20,
+                                paddingVertical: 20,
                                 alignItems: "center",
-                                shadowColor: "#22cc88",
-                                shadowOffset: { width: 0, height: 8 },
-                                shadowOpacity: 0.3,
-                                shadowRadius: 16,
-                                elevation: 8,
+                                borderWidth: 2,
+                                borderColor: "#a3e635",
+                                borderBottomWidth: 8,
+                                borderBottomColor: "#65a30d",
                             }}
                         >
-                            <Text style={{ color: "#fff", fontSize: 18, fontWeight: "700" }}>⬅️ Go Back</Text>
+                            <Text style={{ color: "#0f172a", fontSize: 22, fontWeight: "900" }}>⬅️ Play Again</Text>
                         </View>
                     </TouchableOpacity>
                 </Animated.View>
@@ -366,91 +378,98 @@ export default function DuelScreen() {
         <View
             style={{
                 flex: 1,
-                backgroundColor: "#09090b", // Plain dark background, we won't flash background anymore to keep it clean like the design
+                backgroundColor: "#0f172a",
                 paddingTop: 60,
                 paddingHorizontal: 20,
             }}
         >
             {/* Top Bar Pill */}
-            <View style={{ alignItems: "center", marginBottom: 60 }}>
+            <View style={{ alignItems: "center", marginBottom: 40 }}>
                 <View style={{
                     flexDirection: "row",
-                    backgroundColor: "#18181b",
-                    borderRadius: 30,
-                    paddingVertical: 10,
-                    paddingHorizontal: 24,
+                    backgroundColor: "#1e293b",
+                    borderRadius: 32,
+                    paddingVertical: 12,
+                    paddingHorizontal: 32,
                     alignItems: "center",
-                    gap: 20,
-                    borderWidth: 1,
-                    borderColor: "#27272a",
+                    gap: 32,
+                    borderWidth: 2,
+                    borderColor: "#334155",
+                    borderBottomWidth: 6,
+                    borderBottomColor: "#404040",
                 }}>
                     {/* Your Score */}
                     <Animated.View style={[scoreStyle, { alignItems: "center" }]}>
-                        <Text style={{ color: "#22cc88", fontSize: 10, fontWeight: "800", textTransform: "uppercase", letterSpacing: 1 }}>
+                        <Text style={{ color: "#a3e635", fontSize: 12, fontWeight: "900", textTransform: "uppercase", letterSpacing: 1 }}>
                             YOU
                         </Text>
-                        <Text style={{ color: "#fff", fontSize: 18, fontWeight: "900" }}>
+                        <Text style={{ color: "#f8fafc", fontSize: 24, fontWeight: "900" }}>
                             {score}
                         </Text>
                     </Animated.View>
 
-                    <View style={{ width: 1, height: 24, backgroundColor: "#27272a" }} />
+                    <View style={{ width: 2, height: 32, backgroundColor: "#334155", borderRadius: 1 }} />
 
                     {/* Timer */}
                     <View style={{ alignItems: "center" }}>
-                        <Text style={{ color: "#71717a", fontSize: 10, fontWeight: "800", textTransform: "uppercase", letterSpacing: 1 }}>
+                        <Text style={{ color: "#94a3b8", fontSize: 12, fontWeight: "900", textTransform: "uppercase", letterSpacing: 1 }}>
                             TIME
                         </Text>
-                        <Text style={{ color: isUrgent ? "#ef4444" : "#fff", fontSize: 18, fontWeight: "900" }}>
+                        <Text style={{ color: isUrgent ? "#ef4444" : "#f8fafc", fontSize: 24, fontWeight: "900" }}>
                             {formatTime(timeLeft)}
                         </Text>
                     </View>
 
-                    <View style={{ width: 1, height: 24, backgroundColor: "#27272a" }} />
+                    <View style={{ width: 2, height: 32, backgroundColor: "#334155", borderRadius: 1 }} />
 
                     {/* Opponent Score */}
                     <View style={{ alignItems: "center" }}>
-                        <Text style={{ color: "#ef4444", fontSize: 10, fontWeight: "800", textTransform: "uppercase", letterSpacing: 1 }}>
-                            {opponent?.name?.slice(0, 6)?.toUpperCase() || "JOHN"}
+                        <Text style={{ color: "#ec4899", fontSize: 12, fontWeight: "900", textTransform: "uppercase", letterSpacing: 1 }}>
+                            {opponent?.name?.slice(0, 6)?.toUpperCase() || "OPP"}
                         </Text>
-                        <Text style={{ color: "#fff", fontSize: 18, fontWeight: "900" }}>
+                        <Text style={{ color: "#f8fafc", fontSize: 24, fontWeight: "900" }}>
                             {opponent?.score ?? 0}
                         </Text>
                     </View>
-                </View>
-                <View style={{ width: "40%", height: 4, backgroundColor: "#27272a", borderRadius: 2, marginTop: 12, overflow: "hidden" }}>
-                    <Animated.View style={[{ height: "100%", backgroundColor: isUrgent ? "#ef4444" : "#22cc88", borderRadius: 2 }, progressBarStyle]} />
                 </View>
             </View>
 
 
             {/* Question */}
-            <Animated.View style={[{ alignItems: "center", marginBottom: 60 }, questionAnimStyle]}>
-                <Text style={{ color: "#fff", fontSize: 48, fontWeight: "900", textAlign: "center", letterSpacing: 2 }}>
-                    {currentQuestion.expression}
-                </Text>
-            </Animated.View>
+            <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
+                <Animated.View style={[{ alignItems: "center" }, questionAnimStyle]}>
+                    <View style={{ backgroundColor: "#1e293b", paddingHorizontal: 40, paddingVertical: 32, borderRadius: 32, borderWidth: 2, borderColor: "#334155", borderBottomWidth: 8, borderBottomColor: "#404040" }}>
+                        <Text style={{ color: "#f8fafc", fontSize: 64, fontWeight: "900", textAlign: "center", letterSpacing: 2 }}>
+                            {currentQuestion.expression}
+                        </Text>
+                    </View>
+                </Animated.View>
+            </View>
 
             {/* Options Grid */}
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 16, justifyContent: "center", paddingHorizontal: 4 }}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 16, justifyContent: "center", paddingHorizontal: 8, marginBottom: 40 }}>
                 {currentQuestion.options.map((option, i) => {
 
                     let isSelected = selectedOption === option;
                     let isCorrectAnswer = correctOption === option;
 
-                    let cardBg = "#18181b";
-                    let textColor = "#fff";
-                    let borderColor = "#27272a";
+                    let cardBg = "#1e293b";
+                    let textColor = "#f8fafc";
+                    let borderColor = "#334155";
+                    let borderBottomColor = "#404040";
+                    let scale = 1;
 
                     if (selectedOption !== null) {
                         if (isCorrectAnswer) {
-                            cardBg = "#064e3b"; // Dark green background
-                            textColor = "#6ee7b7"; // Bright green text
-                            borderColor = "#10b981"; // Green border
+                            cardBg = "#10b981"; // Bright Green
+                            textColor = "#064e3b"; // Dark green text
+                            borderColor = "#10b981";
+                            borderBottomColor = "#047857";
                         } else if (isSelected && !isCorrectAnswer) {
-                            cardBg = "#450a0a"; // Dark red
-                            textColor = "#fca5a5";
+                            cardBg = "#ef4444"; // Red
+                            textColor = "#450a0a"; // Dark red text
                             borderColor = "#ef4444";
+                            borderBottomColor = "#b91c1c";
                         }
                     }
 
@@ -458,29 +477,28 @@ export default function DuelScreen() {
                         <TouchableOpacity
                             key={`${questionIndex}-${i}`}
                             onPress={() => handleAnswer(option)}
-                            activeOpacity={0.75}
+                            activeOpacity={0.8}
                             disabled={selectedOption !== null}
                             style={{ width: "46%" }}
                         >
-                            <View
+                            <Animated.View
                                 style={{
                                     backgroundColor: cardBg,
-                                    borderRadius: 20,
+                                    borderRadius: 24,
                                     paddingVertical: 32,
                                     alignItems: "center",
                                     justifyContent: "center",
-                                    borderWidth: 1.5,
+                                    borderWidth: 2,
                                     borderColor: borderColor,
-                                    shadowColor: isCorrectAnswer ? "#10b981" : "transparent",
-                                    shadowOffset: { width: 0, height: 0 },
-                                    shadowOpacity: isCorrectAnswer ? 0.3 : 0,
-                                    shadowRadius: 10,
+                                    borderBottomWidth: isSelected ? 2 : 8, // Press effect
+                                    borderBottomColor: borderBottomColor,
+                                    transform: [{ translateY: isSelected ? 6 : 0 }], // Physical press effect
                                 }}
                             >
-                                <Text style={{ color: textColor, fontSize: 32, fontWeight: "800" }}>
+                                <Text style={{ color: textColor, fontSize: 36, fontWeight: "900" }}>
                                     {option}
                                 </Text>
-                            </View>
+                            </Animated.View>
                         </TouchableOpacity>
                     );
                 })}

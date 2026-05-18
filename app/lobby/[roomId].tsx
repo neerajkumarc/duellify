@@ -165,37 +165,38 @@ export default function LobbyScreen() {
     };
 
     if (isLoading || !userName) {
-        return <View style={{ flex: 1, backgroundColor: "#000" }} />;
+        return <View style={{ flex: 1, backgroundColor: "#0f172a" }} />;
     }
 
     if (autoStart === "true") {
         return (
-            <View style={{ flex: 1, backgroundColor: "#09090b", justifyContent: "center", alignItems: "center" }}>
+            <View style={{ flex: 1, backgroundColor: "#0f172a", justifyContent: "center", alignItems: "center" }}>
                 <Animated.View style={pulseStyle}>
-                    <Text style={{ color: "#22cc88", fontSize: 24, fontWeight: "900", letterSpacing: 2 }}>FINDING MATCH...</Text>
+                    <Text style={{ color: "#a3e635", fontSize: 28, fontWeight: "900", letterSpacing: 2 }}>FINDING MATCH...</Text>
                 </Animated.View>
-                <Text style={{ color: "#71717a", fontSize: 13, marginTop: 12 }}>Estimated wait: {"<"} 10s</Text>
+                <Text style={{ color: "#94a3b8", fontSize: 16, marginTop: 16, fontWeight: "600" }}>Estimated wait: {"<"} 10s</Text>
             </View>
         );
     }
 
     return (
         <ScrollView
-            style={{ flex: 1, backgroundColor: "#000" }}
+            style={{ flex: 1, backgroundColor: "#0f172a" }}
             contentContainerStyle={{
                 flexGrow: 1,
-                justifyContent: "center",
                 alignItems: "center",
                 paddingHorizontal: 24,
+                paddingTop: 64,
+                paddingBottom: 40,
             }}
         >
             {/* Header */}
-            <View style={{ width: "100%", flexDirection: "row", alignItems: "center", marginBottom: 16 }}>
-                <TouchableOpacity onPress={() => router.replace("/")} style={{ padding: 8, zIndex: 10 }}>
-                    <Ionicons name="arrow-back" size={28} color="#fff" />
+            <View style={{ width: "100%", flexDirection: "row", alignItems: "center", marginBottom: 32 }}>
+                <TouchableOpacity onPress={() => router.replace("/")} style={{ padding: 12, backgroundColor: "#1e293b", borderRadius: 20, zIndex: 10 }}>
+                    <Ionicons name="arrow-back" size={24} color="#f8fafc" />
                 </TouchableOpacity>
-                <Animated.View entering={FadeInDown.delay(100).springify()} style={{ flex: 1, alignItems: "center", marginLeft: -44 }}>
-                    <Text style={{ fontSize: 28, fontWeight: "900", color: "#fff", textAlign: "center" }}>
+                <Animated.View entering={FadeInDown.delay(100).springify()} style={{ flex: 1, alignItems: "center", marginLeft: -48 }}>
+                    <Text style={{ fontSize: 32, fontWeight: "900", color: "#f8fafc", textAlign: "center" }}>
                         Duel Lobby
                     </Text>
                 </Animated.View>
@@ -203,78 +204,81 @@ export default function LobbyScreen() {
 
             {/* QR Code and Room Code (Only for Host) */}
             {isHost === "true" && (
-                <>
-                    {/* QR Code */}
-                    <Animated.View entering={FadeInDown.delay(250).springify()} style={{ alignItems: "center", marginBottom: 4 }}>
-                        <View style={{ backgroundColor: "#fff", borderRadius: 24, padding: 20, shadowColor: "#22cc88", shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.15, shadowRadius: 20, elevation: 6 }}>
-                            <QRCode value={roomId || "none"} size={120} color="#09090b" backgroundColor="#fff" />
-                        </View>
-                    </Animated.View>
-                    {/* Room Code */}
-                    <Animated.View entering={FadeInDown.delay(200).springify()} style={{ marginBottom: 32, alignItems: "center", width: "100%" }}>
-                        <View style={{ backgroundColor: "#18181b", borderRadius: 16, marginTop: 2, paddingHorizontal: 24, paddingVertical: 12, borderWidth: 1.5, borderColor: "#27272a", flexDirection: "row", alignItems: "center", gap: 10 }}>
-                            <Text style={{ color: "#22cc88", fontSize: 24, fontWeight: "900", fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace", letterSpacing: 4 }}>
+                <Animated.View entering={FadeInDown.delay(200).springify()} style={{ flexDirection: "row", alignItems: "center", width: "100%", maxWidth: 360, marginBottom: 32, gap: 20 }}>
+                    {/* QR Code (Left) */}
+                    <View style={{ backgroundColor: "#fff", borderRadius: 24, padding: 16, borderWidth: 4, borderColor: "#3b82f6", borderBottomWidth: 8, shadowColor: "#3b82f6", shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.3, shadowRadius: 20, elevation: 6 }}>
+                        <QRCode value={roomId || "none"} size={110} color="#0f172a" backgroundColor="#fff" />
+                    </View>
+                    
+                    {/* Room Code & Actions (Right) */}
+                    <View style={{ flex: 1, gap: 12 }}>
+                        {/* Room Code */}
+                        <View style={{ backgroundColor: "#1e293b", borderRadius: 16, paddingVertical: 12, borderWidth: 2, borderColor: "#334155", borderBottomWidth: 4, borderBottomColor: "#404040", alignItems: "center" }}>
+                            <Text style={{ color: "#a3e635", fontSize: 22, fontWeight: "900", fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace", letterSpacing: 4 }}>
                                 {roomId}
                             </Text>
                         </View>
 
-                        {/* Copy and Share buttons */}
-                        <View style={{ flexDirection: "row", gap: 16, marginTop: 16, width: "100%", maxWidth: 340, justifyContent: "center" }}>
-                            <TouchableOpacity onPress={handleCopy} activeOpacity={0.7} style={{ flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", backgroundColor: "#27272a", paddingVertical: 12, borderRadius: 12 }}>
-                                <Ionicons name={copied ? "checkmark" : "copy"} size={20} color={copied ? "#22cc88" : "#fff"} />
-                                <Text style={{ color: copied ? "#22cc88" : "#fff", marginLeft: 8, fontWeight: "700", fontSize: 16 }}>
-                                    {copied ? "Copied!" : "Copy Link"}
-                                </Text>
-                            </TouchableOpacity>
+                        {/* Copy Button */}
+                        <TouchableOpacity onPress={handleCopy} activeOpacity={0.7} style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", backgroundColor: "#1e293b", paddingVertical: 12, borderRadius: 16, borderWidth: 2, borderColor: "#334155", borderBottomWidth: 4, borderBottomColor: "#404040" }}>
+                            <Ionicons name={copied ? "checkmark-circle" : "copy"} size={18} color={copied ? "#a3e635" : "#f8fafc"} />
+                            <Text style={{ color: copied ? "#a3e635" : "#f8fafc", marginLeft: 6, fontWeight: "900", fontSize: 14 }}>
+                                {copied ? "Copied" : "Copy"}
+                            </Text>
+                        </TouchableOpacity>
 
-                            <TouchableOpacity onPress={handleShare} activeOpacity={0.7} style={{ flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", backgroundColor: "#22cc88", paddingVertical: 12, borderRadius: 12 }}>
-                                <Ionicons name="share-social" size={20} color="#000" />
-                                <Text style={{ color: "#000", marginLeft: 8, fontWeight: "800", fontSize: 16 }}>
-                                    Share
-                                </Text>
-                            </TouchableOpacity>
-                        </View>
-                    </Animated.View>
-                </>
+                        {/* Share Button */}
+                        <TouchableOpacity onPress={handleShare} activeOpacity={0.7} style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", backgroundColor: "#3b82f6", paddingVertical: 12, borderRadius: 16, borderWidth: 2, borderColor: "#3b82f6", borderBottomWidth: 4, borderBottomColor: "#1d4ed8" }}>
+                            <Ionicons name="share-social" size={18} color="#fff" />
+                            <Text style={{ color: "#fff", marginLeft: 6, fontWeight: "900", fontSize: 14 }}>
+                                Share
+                            </Text>
+                        </TouchableOpacity>
+                    </View>
+                </Animated.View>
             )}
 
             {/* Players */}
-            <Animated.View entering={FadeInUp.delay(300).springify()} style={{ width: "100%", maxWidth: 340, gap: 16, marginBottom: 32 }}>
+            <Animated.View entering={FadeInUp.delay(300).springify()} style={{ width: "100%", maxWidth: 340, gap: 16, marginBottom: 40 }}>
                 {/* Player 1 (You) */}
-                <View style={{ backgroundColor: "#18181b", borderRadius: 20, padding: 20, borderWidth: 1.5, borderColor: "#22cc88", flexDirection: "row", alignItems: "center", gap: 16 }}>
-                    <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: "#6ee7b7", justifyContent: "center", alignItems: "center" }}>
-                        <Ionicons name="person" size={24} color="#064e3b" />
+                <View style={{ backgroundColor: "#1e293b", borderRadius: 24, padding: 20, borderWidth: 2, borderColor: "#a3e635", borderBottomWidth: 6, borderBottomColor: "#65a30d", flexDirection: "row", alignItems: "center", gap: 16 }}>
+                    <View style={{ width: 56, height: 56, borderRadius: 28, backgroundColor: "rgba(163, 230, 53, 0.2)", justifyContent: "center", alignItems: "center", borderWidth: 2, borderColor: "#a3e635" }}>
+                        <Text style={{ fontSize: 24 }}>🧑</Text>
                     </View>
                     <View style={{ flex: 1 }}>
-                        <Text style={{ color: "#fff", fontSize: 18, fontWeight: "800" }}>{userName}</Text>
-                        <Text style={{ color: "#10b981", fontSize: 12, fontWeight: "700", marginTop: 2 }}>● Ready</Text>
+                        <Text style={{ color: "#f8fafc", fontSize: 20, fontWeight: "900" }}>{userName}</Text>
+                        <Text style={{ color: "#a3e635", fontSize: 14, fontWeight: "800", marginTop: 4 }}>● Ready</Text>
                     </View>
-                    <Text style={{ color: "#52525b", fontSize: 12, fontWeight: "800", textTransform: "uppercase" }}>You</Text>
+                    <Text style={{ color: "#94a3b8", fontSize: 14, fontWeight: "900", textTransform: "uppercase", backgroundColor: "#0f172a", paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12 }}>You</Text>
                 </View>
 
                 {/* VS */}
-                <Text style={{ color: "#3f3f46", fontSize: 20, fontWeight: "900", textAlign: "center" }}>VS</Text>
+                <View style={{ alignItems: "center", zIndex: 10, marginVertical: -24 }}>
+                    <View style={{ backgroundColor: "#0f172a", paddingHorizontal: 16, paddingVertical: 8, borderRadius: 20, borderWidth: 2, borderColor: "#334155" }}>
+                        <Text style={{ color: "#f59e0b", fontSize: 20, fontWeight: "900" }}>VS</Text>
+                    </View>
+                </View>
 
                 {/* Player 2 (Opponent) */}
-                <View style={{ backgroundColor: "#18181b", borderRadius: 20, padding: 20, borderWidth: 1.5, borderColor: opponentName ? "#ef4444" : "#27272a", flexDirection: "row", alignItems: "center", gap: 16 }}>
+                <View style={{ backgroundColor: "#1e293b", borderRadius: 24, padding: 20, borderWidth: 2, borderColor: opponentName ? "#ec4899" : "#334155", borderBottomWidth: 6, borderBottomColor: opponentName ? "#be185d" : "#404040", flexDirection: "row", alignItems: "center", gap: 16 }}>
                     {opponentName ? (
                         <>
-                            <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: "#fca5a5", justifyContent: "center", alignItems: "center" }}>
-                                <Ionicons name="person" size={24} color="#7f1d1d" />
+                            <View style={{ width: 56, height: 56, borderRadius: 28, backgroundColor: "rgba(236, 72, 153, 0.2)", justifyContent: "center", alignItems: "center", borderWidth: 2, borderColor: "#ec4899" }}>
+                                <Text style={{ fontSize: 24 }}>👤</Text>
                             </View>
                             <View style={{ flex: 1 }}>
-                                <Text style={{ color: "#fff", fontSize: 18, fontWeight: "800" }}>{opponentName}</Text>
-                                <Text style={{ color: "#10b981", fontSize: 12, fontWeight: "700", marginTop: 2 }}>● Connected</Text>
+                                <Text style={{ color: "#f8fafc", fontSize: 20, fontWeight: "900" }}>{opponentName}</Text>
+                                <Text style={{ color: "#ec4899", fontSize: 14, fontWeight: "800", marginTop: 4 }}>● Connected</Text>
                             </View>
                         </>
                     ) : (
                         <>
-                            <Animated.View style={[{ width: 48, height: 48, borderRadius: 24, backgroundColor: "#27272a", justifyContent: "center", alignItems: "center" }, pulseStyle]}>
-                                <Ionicons name="hourglass" size={20} color="#71717a" />
+                            <Animated.View style={[{ width: 56, height: 56, borderRadius: 28, backgroundColor: "#0f172a", justifyContent: "center", alignItems: "center", borderWidth: 2, borderColor: "#334155", borderStyle: "dashed" }, pulseStyle]}>
+                                <Ionicons name="hourglass" size={24} color="#94a3b8" />
                             </Animated.View>
                             <View style={{ flex: 1 }}>
-                                <Text style={{ color: "#d4d4d8", fontSize: 18, fontWeight: "800" }}>Waiting...</Text>
-                                <Text style={{ color: "#71717a", fontSize: 12, fontWeight: "600", marginTop: 2 }}>○ Not connected</Text>
+                                <Text style={{ color: "#94a3b8", fontSize: 20, fontWeight: "900" }}>Waiting...</Text>
+                                <Text style={{ color: "#64748b", fontSize: 14, fontWeight: "800", marginTop: 4 }}>○ Not connected</Text>
                             </View>
                         </>
                     )}
@@ -286,11 +290,11 @@ export default function LobbyScreen() {
                 <Animated.View entering={FadeInUp.delay(400).springify()} style={{ width: "100%", maxWidth: 340 }}>
                     <TouchableOpacity
                         onPress={handleStartGame}
-                        activeOpacity={0.85}
+                        activeOpacity={0.7}
                         disabled={!opponentName}
                     >
-                        <View style={{ backgroundColor: "#22cc88", borderRadius: 16, paddingVertical: 18, alignItems: "center", shadowColor: "#22cc88", shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.3, shadowRadius: 16, elevation: 8, opacity: opponentName ? 1 : 0.4 }}>
-                            <Text style={{ color: "#fff", fontSize: 18, fontWeight: "700" }}>🚀 Start Duel!</Text>
+                        <View style={{ backgroundColor: "#a3e635", borderRadius: 20, paddingVertical: 20, alignItems: "center", borderWidth: 2, borderColor: "#a3e635", borderBottomWidth: 8, borderBottomColor: "#65a30d", opacity: opponentName ? 1 : 0.5, shadowColor: "#a3e635", shadowOffset: { width: 0, height: 8 }, shadowOpacity: opponentName ? 0.4 : 0, shadowRadius: 20 }}>
+                            <Text style={{ color: "#0f172a", fontSize: 22, fontWeight: "900" }}>🚀 Start Duel!</Text>
                         </View>
                     </TouchableOpacity>
                 </Animated.View>
@@ -298,9 +302,11 @@ export default function LobbyScreen() {
 
             {isHost !== "true" && (
                 <Animated.View entering={FadeInUp.delay(400).springify()}>
-                    <Text style={{ color: "#a1a1aa", fontSize: 14, fontWeight: "600", textAlign: "center" }}>
-                        Waiting for host to start the duel...
-                    </Text>
+                    <View style={{ backgroundColor: "#1e293b", paddingHorizontal: 24, paddingVertical: 16, borderRadius: 20, borderWidth: 2, borderColor: "#334155" }}>
+                        <Text style={{ color: "#f8fafc", fontSize: 16, fontWeight: "800", textAlign: "center" }}>
+                            Waiting for host to start... ⏳
+                        </Text>
+                    </View>
                 </Animated.View>
             )}
         </ScrollView>
