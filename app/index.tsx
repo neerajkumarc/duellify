@@ -20,6 +20,8 @@ import Animated, {
 } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { colors, layout, spacing } from "../constants/theme";
+import { CTAButton } from "../components/Button";
 
 export default function HomeScreen() {
   const router = useRouter();
@@ -117,43 +119,49 @@ export default function HomeScreen() {
 
   if (!isLoaded) {
     return (
-      <View style={{ flex: 1, backgroundColor: "#0f172a", justifyContent: "center", alignItems: "center" }}>
-        <ActivityIndicator size="large" color="#a3e635" />
+      <View style={{ flex: 1, backgroundColor: colors.bgBlack, justifyContent: "center", alignItems: "center" }}>
+        <ActivityIndicator size="large" color={colors.green} />
       </View>
     );
   }
 
   if (screenState === "onboarding") {
     return (
-      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1, backgroundColor: "#0f172a" }}>
-        <View style={{ flex: 1, paddingHorizontal: 24, justifyContent: "center" }}>
-          <Animated.View entering={FadeInDown.delay(100).springify()} style={{ marginBottom: 40, alignItems: "center" }}>
-            <View style={[styles.iconBox, { width: 80, height: 80, borderRadius: 40, marginBottom: 20, backgroundColor: "#3b82f6", shadowColor: "#3b82f6", shadowOpacity: 0.5, shadowRadius: 20 }]}>
-              <Ionicons name="game-controller" size={40} color="#fff" />
-            </View>
-            <Text style={{ fontSize: 44, fontWeight: "900", color: "#f8fafc", letterSpacing: -1, marginBottom: 8, textAlign: "center" }}>
-              Welcome to <Text style={{ color: "#a3e635" }}>Duellify</Text>
+      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1, backgroundColor: colors.bgBlack }}>
+        <View style={{ flex: 1, paddingHorizontal: layout.screenPaddingH, justifyContent: "center" }}>
+          
+          <Animated.View entering={FadeInDown.delay(100).springify()} style={{ marginBottom: spacing.xxl, alignItems: "center" }}>
+            <Text style={{ fontSize: 72, marginBottom: spacing.md }}>🎮</Text>
+            <Text style={[styles.title, { color: colors.white }]}>
+              WELCOME TO
             </Text>
-            <Text style={{ fontSize: 18, color: "#94a3b8", fontWeight: "600" }}>
-              What should we call you?
+            <Text style={[styles.title, { color: colors.green, fontSize: 80, lineHeight: 80 }]}>
+              DUELLIFY
             </Text>
           </Animated.View>
 
           <Animated.View entering={FadeInUp.delay(200).springify()}>
+            <Text style={styles.label}>WHAT'S YOUR NAME?</Text>
             <TextInput
               value={name}
               onChangeText={setName}
-              placeholder="Enter your name..."
-              placeholderTextColor="#64748b"
+              placeholder="ENTER NAME"
+              placeholderTextColor={colors.white + "80"}
               maxLength={16}
-              style={[styles.input, { marginBottom: 24 }]}
+              style={[styles.input, { marginBottom: spacing.lg }]}
             />
-            <TouchableOpacity onPress={handleSaveName} activeOpacity={0.7} disabled={!name.trim()} >
-              <View style={[styles.button, styles.primaryButton, { opacity: name.trim() ? 1 : 0.5 }]}>
-                <Text style={styles.primaryButtonText}>Continue 🚀</Text>
-              </View>
-            </TouchableOpacity>
+            <CTAButton 
+              label="CONTINUE 🚀" 
+              color="green" 
+              disabled={!name.trim()} 
+              onPress={handleSaveName} 
+            />
           </Animated.View>
+
+          {/* Floating Stickers */}
+          <Text style={[styles.sticker, { top: '15%', left: 10, transform: [{ rotate: '-15deg' }] }]}>💥</Text>
+          <Text style={[styles.sticker, { top: '20%', right: 10, transform: [{ rotate: '20deg' }] }]}>🔥</Text>
+
         </View>
       </KeyboardAvoidingView>
     );
@@ -161,63 +169,54 @@ export default function HomeScreen() {
 
   if (screenState === "choose") {
     return (
-      <View style={{ flex: 1, backgroundColor: "#0f172a", paddingHorizontal: 24, paddingTop: 64 }}>
+      <View style={{ flex: 1, backgroundColor: colors.bgBlack, paddingHorizontal: layout.screenPaddingH, paddingTop: spacing.xl }}>
         {/* Profile Header */}
-        <Animated.View entering={FadeInDown.delay(50).springify()} style={{ flexDirection: "row", alignItems: "center", marginBottom: 32 }}>
+        <Animated.View entering={FadeInDown.delay(50).springify()} style={{ flexDirection: "row", alignItems: "center", marginBottom: spacing.md }}>
           <TouchableOpacity onPress={() => setScreenState("onboarding")} activeOpacity={0.7} style={{ flexDirection: "row", alignItems: "center" }}>
-            <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: "#a3e635", justifyContent: "center", alignItems: "center", position: "relative", borderWidth: 3, borderColor: "#0f172a" }}>
-              <Ionicons name="person" size={24} color="#0f172a" />
-              {/* Online Indicator */}
-              <View style={{ position: "absolute", bottom: 0, right: 0, width: 14, height: 14, borderRadius: 7, backgroundColor: "#3b82f6", borderWidth: 2, borderColor: "#0f172a" }} />
+            <View style={styles.avatar}>
+              <Text style={styles.avatarText}>{name.charAt(0).toUpperCase()}</Text>
             </View>
-            <View style={{ marginLeft: 12 }}>
-              <Text style={{ color: "#94a3b8", fontSize: 12, fontWeight: "800", textTransform: "uppercase", letterSpacing: 1.5 }}>Welcome Back,</Text>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                <Text style={{ color: "#f8fafc", fontSize: 18, fontWeight: "900" }}>{name}</Text>
-                <Ionicons name="pencil" size={14} color="#64748b" style={{ marginTop: 2 }} />
-              </View>
+            <View style={{ marginLeft: spacing.md }}>
+              <Text style={{ color: colors.white, fontFamily: 'Anton_400Regular', fontSize: 16 }}>{name}</Text>
+              <Text style={{ color: colors.green, fontFamily: 'Anton_400Regular', fontSize: 14 }}>EDIT PROFILE</Text>
             </View>
           </TouchableOpacity>
         </Animated.View>
 
         {/* Title */}
-        <Animated.View entering={FadeInDown.delay(100).springify()} style={{ marginBottom: 32 }}>
-          <Text style={{ fontSize: 40, fontWeight: "900", color: "#f8fafc", letterSpacing: -1 }}>
-            Choose Your
+        <Animated.View entering={FadeInDown.delay(100).springify()} style={{ marginBottom: spacing.md }}>
+          <Text style={[styles.title, { color: colors.white, fontSize: 36, lineHeight: 36 }]}>
+            CHOOSE YOUR
           </Text>
-          <Text style={{ fontSize: 40, fontWeight: "900", color: "#a3e635", letterSpacing: -0.5, marginTop: -4 }}>
-            Duel ⚔️
+          <Text style={[styles.title, { color: colors.green, fontSize: 48, lineHeight: 48 }]}>
+            DUEL ⚔️
           </Text>
         </Animated.View>
 
         {/* Math Duel Card */}
         <Animated.View entering={FadeInDown.delay(150).springify()}>
-          <TouchableOpacity onPress={() => setScreenState("join")} activeOpacity={0.8} style={[styles.card, { borderColor: "#3b82f6", borderBottomColor: "#1d4ed8" }]}>
-            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 16 }}>
+          <TouchableOpacity onPress={() => setScreenState("join")} activeOpacity={1} style={[styles.card, { backgroundColor: colors.white }]}>
+            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginBottom: spacing.md }}>
               <View style={{ flex: 1 }}>
-                <Text style={{ color: "#60a5fa", fontSize: 12, fontWeight: "900", textTransform: "uppercase", letterSpacing: 1.5, marginBottom: 4 }}>Fast-Paced</Text>
-                <Text style={{ color: "#f8fafc", fontSize: 26, fontWeight: "900", marginBottom: 4 }}>Math Duel</Text>
-                <Text style={{ color: "#94a3b8", fontSize: 14, fontWeight: "600", lineHeight: 20 }}>Outsmart rivals in calculation</Text>
+                <Text style={styles.cardTag}>FAST-PACED</Text>
+                <Text style={styles.cardTitle}>MATH DUEL</Text>
+                <Text style={styles.cardSubtitle}>OUTSMART RIVALS IN CALCULATION</Text>
               </View>
-              <View style={[styles.iconBox, { backgroundColor: "#3b82f6", shadowColor: "#3b82f6", shadowOpacity: 0.4, shadowRadius: 10 }]}>
-                <Ionicons name="calculator" size={24} color="#fff" />
-              </View>
+              <Text style={{ fontSize: 48 }}>🧮</Text>
             </View>
           </TouchableOpacity>
         </Animated.View>
 
         {/* Flag Guessing Card */}
         <Animated.View entering={FadeInDown.delay(200).springify()}>
-          <View style={[styles.card, { opacity: 0.6, borderColor: "#ec4899", borderBottomColor: "#be185d" }]}>
-            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 16 }}>
+          <View style={[styles.card, { backgroundColor: colors.offwhite, opacity: 0.8 }]}>
+            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginBottom: spacing.md }}>
               <View style={{ flex: 1 }}>
-                <Text style={{ color: "#f472b6", fontSize: 12, fontWeight: "900", textTransform: "uppercase", letterSpacing: 1.5, marginBottom: 4 }}>Coming Soon</Text>
-                <Text style={{ color: "#f8fafc", fontSize: 26, fontWeight: "900", marginBottom: 4 }}>Flag Guessing</Text>
-                <Text style={{ color: "#94a3b8", fontSize: 14, fontWeight: "600", lineHeight: 20 }}>Identify flags from around the world</Text>
+                <Text style={[styles.cardTag, { backgroundColor: colors.purple }]}>COMING SOON</Text>
+                <Text style={styles.cardTitle}>FLAG GUESSING</Text>
+                <Text style={styles.cardSubtitle}>IDENTIFY FLAGS FROM AROUND THE WORLD</Text>
               </View>
-              <View style={[styles.iconBox, { backgroundColor: "#ec4899" }]}>
-                <Ionicons name="earth" size={24} color="#fff" />
-              </View>
+              <Text style={{ fontSize: 48 }}>🌍</Text>
             </View>
           </View>
         </Animated.View>
@@ -229,78 +228,61 @@ export default function HomeScreen() {
   return (
     <KeyboardAvoidingView
       behavior={Platform.OS === "ios" ? "padding" : "height"}
-      style={{ flex: 1, backgroundColor: "#0f172a" }}
+      style={{ flex: 1, backgroundColor: colors.bgBlack }}
     >
-      <View style={{ flex: 1, paddingHorizontal: 24, paddingTop: 64 }}>
-        <TouchableOpacity onPress={() => setScreenState("choose")} style={{ alignSelf: "flex-start", padding: 8, marginBottom: 24, zIndex: 10, marginLeft: -8, backgroundColor: "#1e293b", borderRadius: 20 }}>
-          <Ionicons name="arrow-back" size={24} color="#f8fafc" />
+      <View style={{ flex: 1, paddingHorizontal: layout.screenPaddingH, paddingTop: spacing.xl }}>
+        <TouchableOpacity onPress={() => setScreenState("choose")} style={[styles.backButton, { marginBottom: spacing.xs }]}>
+          <Text style={styles.backButtonText}>← BACK</Text>
         </TouchableOpacity>
 
-        <Animated.View entering={FadeIn.springify()} style={{ marginBottom: 32 }}>
-          <Text style={{ fontSize: 36, fontWeight: "900", color: "#f8fafc" }}>
-            Play with a friend
+        <Animated.View entering={FadeIn.springify()} style={{ marginBottom: spacing.xs }}>
+          <Text style={[styles.title, { color: colors.white, fontSize: 36, lineHeight: 36 }]}>
+            PLAY WITH
+          </Text>
+          <Text style={[styles.title, { color: colors.purple, fontSize: 48, lineHeight: 48 }]}>
+            A FRIEND
           </Text>
         </Animated.View>
 
-        <Animated.View entering={FadeIn.springify()}>
-          {/* Create Room Section */}
-          <View style={[styles.sectionContainer, { borderColor: "#a3e635", borderBottomWidth: 6, borderBottomColor: "#65a30d" }]}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 12 }}>
-              <Text style={{ color: "#f8fafc", fontSize: 22, fontWeight: "900" }}>Host a duel</Text>
-            </View>
-            <TouchableOpacity onPress={handleCreate} activeOpacity={0.7}>
-              <View style={[styles.button, styles.primaryButton]}>
-                <Text style={styles.primaryButtonText}>🎮 Create Room</Text>
-              </View>
-            </TouchableOpacity>
+        <Animated.View 
+          entering={FadeIn.springify()} 
+          style={{ gap: spacing.sm, paddingBottom: spacing.lg }}
+        >
+          {/* Host Card */}
+          <View style={[styles.card, { backgroundColor: colors.white, padding: spacing.md, marginBottom: 0 }]}>
+            <Text style={styles.cardTag}>MULTIPLAYER</Text>
+            <Text style={[styles.cardTitle, { fontSize: 28, marginBottom: spacing.xs }]}>HOST A DUEL</Text>
+            <CTAButton label="🎮 CREATE ROOM" color="green" onPress={handleCreate} />
           </View>
 
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 16, marginVertical: 20 }}>
-            <View style={{ flex: 1, height: 2, backgroundColor: "#334155", borderRadius: 1 }} />
-            <Text style={{ color: "#64748b", fontSize: 14, fontWeight: "900", letterSpacing: 1 }}>OR</Text>
-            <View style={{ flex: 1, height: 2, backgroundColor: "#334155", borderRadius: 1 }} />
-          </View>
+          {/* Join Card */}
+          <View style={[styles.card, { backgroundColor: colors.offwhite, padding: spacing.md, marginBottom: 0 }]}>
+            <Text style={[styles.cardTag, { backgroundColor: colors.purple }]}>CONNECT</Text>
+            <Text style={[styles.cardTitle, { fontSize: 28, marginBottom: spacing.xs }]}>JOIN A DUEL</Text>
+            
+            <View style={{ gap: spacing.xs }}>
+              <CTAButton label="📸 SCAN QR CODE" color="purple" onPress={handleOpenScanner} />
 
-          {/* Join Room Section */}
-          <View style={[styles.sectionContainer, { borderColor: "#3b82f6", borderBottomWidth: 6, borderBottomColor: "#1d4ed8" }]}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 12 }}>
-              <Text style={{ color: "#f8fafc", fontSize: 22, fontWeight: "900" }}>Join a duel</Text>
+              <TextInput
+                value={joinCode}
+                onChangeText={setJoinCode}
+                placeholder="ENTER 8-DIGIT ROOM CODE"
+                placeholderTextColor={colors.black + "60"}
+                autoCapitalize="characters"
+                autoCorrect={false}
+                style={[styles.input, { 
+                  marginVertical: spacing.xs, 
+                  backgroundColor: colors.white, 
+                  color: colors.black, 
+                  borderColor: colors.black,
+                  fontSize: 20,
+                  paddingVertical: spacing.md,
+                  textAlign: 'center'
+                }]}
+              />
+
+              <CTAButton label="⚔️ JOIN DUEL" color="green" onPress={handleJoin} disabled={!joinCode.trim()} />
             </View>
-            <TouchableOpacity onPress={handleOpenScanner} activeOpacity={0.7}>
-              <View style={[styles.button, styles.outlineButton]}>
-                <Ionicons name="qr-code" size={20} color="#a3e635" style={{ marginRight: 8 }} />
-                <Text style={styles.outlineButtonText}>Scan QR Code</Text>
-              </View>
-            </TouchableOpacity>
-
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginVertical: 16 }}>
-              <View style={{ flex: 1, height: 2, backgroundColor: "#334155", borderRadius: 1 }} />
-              <Text style={{ color: "#64748b", fontSize: 12, fontWeight: "900", letterSpacing: 1 }}>OR</Text>
-              <View style={{ flex: 1, height: 2, backgroundColor: "#334155", borderRadius: 1 }} />
-            </View>
-
-            <Text style={{ fontSize: 12, color: "#94a3b8", fontWeight: "900", textTransform: "uppercase", letterSpacing: 1.5, marginBottom: 6, marginLeft: 4 }}>
-              Room Code
-            </Text>
-            <TextInput
-              value={joinCode}
-              onChangeText={setJoinCode}
-              placeholder="Enter 8-digit code"
-              placeholderTextColor="#64748b"
-              autoCapitalize="none"
-              autoCorrect={false}
-              style={[styles.input, { marginBottom: 16, backgroundColor: "#0f172a" }]}
-            />
-
-            <TouchableOpacity
-              onPress={handleJoin}
-              activeOpacity={0.7}
-              disabled={!joinCode.trim()}
-            >
-              <View style={[styles.button, styles.secondaryButton, { opacity: joinCode.trim() ? 1 : 0.5 }]}>
-                <Text style={styles.secondaryButtonText}>⚔️ Join Duel</Text>
-              </View>
-            </TouchableOpacity>
           </View>
         </Animated.View>
       </View>
@@ -313,13 +295,11 @@ export default function HomeScreen() {
             facing="back"
             barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
             onBarcodeScanned={scanned ? undefined : handleBarCodeScanned}
-            videoQuality="1080p"
             autofocus="on"
           />
           <View style={styles.scannerOverlay}>
             <View style={styles.overlayTop}>
-              <Text style={styles.scannerTitle}>Scan Room Code</Text>
-              <Text style={styles.scannerSubtitle}>Point your camera at the QR code shown on your friend's screen</Text>
+              <Text style={styles.scannerTitle}>SCAN ROOM CODE</Text>
             </View>
             <View style={styles.overlayMiddle}>
               <View style={styles.overlaySide} />
@@ -332,9 +312,7 @@ export default function HomeScreen() {
               <View style={styles.overlaySide} />
             </View>
             <View style={styles.overlayBottom}>
-              <TouchableOpacity onPress={() => setShowScanner(false)} activeOpacity={0.7} style={styles.cancelButton}>
-                <Text style={styles.cancelText}>✕ Cancel</Text>
-              </TouchableOpacity>
+              <CTAButton label="CANCEL" color="white" variant="filled" onPress={() => setShowScanner(false)} />
             </View>
           </View>
         </View>
@@ -346,87 +324,120 @@ export default function HomeScreen() {
 const VIEWFINDER_SIZE = 250;
 
 const styles = StyleSheet.create({
-  card: {
-    backgroundColor: "#1e293b",
-    borderRadius: 24,
-    padding: 24,
-    marginBottom: 20,
-    borderWidth: 2,
-    borderColor: "#334155",
-    borderBottomWidth: 8,
+  title: {
+    fontFamily: 'Anton_400Regular',
+    fontSize: 64,
+    lineHeight: 64,
+    textAlign: 'center',
+    textTransform: 'uppercase',
   },
-  sectionContainer: {
-    backgroundColor: "#1e293b",
-    borderRadius: 28,
-    padding: 20,
-    borderWidth: 2,
-    borderColor: "#334155",
-  },
-  iconBox: {
-    width: 56,
-    height: 56,
-    borderRadius: 20,
-    backgroundColor: "rgba(163, 230, 53, 0.2)",
-    justifyContent: "center",
-    alignItems: "center",
+  label: {
+    fontFamily: 'Anton_400Regular',
+    fontSize: 20,
+    color: colors.white,
+    marginBottom: spacing.sm,
+    textTransform: 'uppercase',
   },
   input: {
-    backgroundColor: "#1e293b",
-    borderRadius: 20,
-    paddingHorizontal: 24,
-    paddingVertical: 20,
-    fontSize: 20,
-    fontWeight: "800",
-    color: "#f8fafc",
-    borderWidth: 2,
-    borderColor: "#334155",
-    borderBottomWidth: 4,
-    fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace",
+    backgroundColor: colors.black,
+    borderWidth: layout.cardBorderWidth,
+    borderColor: colors.white,
+    borderRadius: layout.borderRadius.md,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
+    fontSize: 24,
+    fontFamily: 'Anton_400Regular',
+    color: colors.white,
+    textTransform: 'uppercase',
   },
-  button: {
-    borderRadius: 20,
-    paddingVertical: 18,
-    alignItems: "center",
-    flexDirection: "row",
-    justifyContent: "center",
+  sticker: {
+    position: 'absolute',
+    fontSize: 48,
   },
-  primaryButton: {
-    backgroundColor: "#a3e635",
-    borderWidth: 2,
-    borderColor: "#a3e635",
-    borderBottomWidth: 6,
-    borderBottomColor: "#65a30d",
+  avatar: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: colors.green,
+    borderWidth: layout.cardBorderWidth,
+    borderColor: colors.black,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
-  primaryButtonText: { color: "#0f172a", fontSize: 20, fontWeight: "900" },
-  outlineButton: {
-    backgroundColor: "#0f172a",
-    borderWidth: 2,
-    borderColor: "#334155",
-    borderBottomWidth: 6,
-    borderBottomColor: "#1e293b",
+  avatarText: {
+    fontFamily: 'Anton_400Regular',
+    fontSize: 32,
+    color: colors.black,
   },
-  outlineButtonText: { color: "#f8fafc", fontSize: 20, fontWeight: "900" },
-  secondaryButton: {
-    backgroundColor: "#ec4899",
-    borderWidth: 2,
-    borderColor: "#ec4899",
-    borderBottomWidth: 6,
-    borderBottomColor: "#be185d",
+  card: {
+    borderRadius: layout.borderRadius.xl,
+    padding: spacing.xl,
+    marginBottom: spacing.lg,
+    borderWidth: layout.cardBorderWidth,
+    borderColor: colors.black,
   },
-  secondaryButtonText: { color: "#fff", fontSize: 20, fontWeight: "900" },
-
-  scannerContainer: { flex: 1, backgroundColor: "#0f172a" },
+  cardTag: {
+    backgroundColor: colors.green,
+    fontFamily: 'Anton_400Regular',
+    fontSize: 14,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    borderRadius: layout.borderRadius.pill,
+    borderWidth: layout.cardBorderWidth,
+    borderColor: colors.black,
+    alignSelf: 'flex-start',
+    marginBottom: spacing.sm,
+    overflow: 'hidden',
+  },
+  cardTitle: {
+    fontFamily: 'Anton_400Regular',
+    fontSize: 36,
+    color: colors.black,
+    marginBottom: spacing.xs,
+  },
+  cardSubtitle: {
+    fontFamily: 'Anton_400Regular',
+    fontSize: 16,
+    color: colors.black,
+  },
+  backButton: {
+    marginBottom: spacing.lg,
+    alignSelf: 'flex-start',
+    paddingVertical: spacing.xs,
+    paddingHorizontal: spacing.sm,
+    backgroundColor: colors.white,
+    borderWidth: layout.cardBorderWidth,
+    borderColor: colors.black,
+    borderRadius: layout.borderRadius.pill,
+  },
+  backButtonText: {
+    fontFamily: 'Anton_400Regular',
+    fontSize: 16,
+    color: colors.black,
+  },
+  sectionContainer: {
+    borderRadius: layout.borderRadius.xl,
+    padding: spacing.md,
+    borderWidth: layout.cardBorderWidth,
+    borderColor: colors.black,
+  },
+  sectionTitle: {
+    fontFamily: 'Anton_400Regular',
+    fontSize: 24,
+    color: colors.black,
+    marginBottom: spacing.sm,
+  },
+  
+  // Scanner styles
+  scannerContainer: { flex: 1, backgroundColor: colors.black },
   scannerOverlay: { ...StyleSheet.absoluteFillObject, justifyContent: "center", alignItems: "center" },
-  overlayTop: { flex: 1, width: "100%", backgroundColor: "rgba(15, 23, 42, 0.8)", justifyContent: "flex-end", alignItems: "center", paddingBottom: 24, paddingHorizontal: 32 },
+  overlayTop: { flex: 1, width: "100%", backgroundColor: "rgba(10, 10, 10, 0.8)", justifyContent: "flex-end", alignItems: "center", paddingBottom: spacing.xl, paddingHorizontal: spacing.xl },
   overlayMiddle: { flexDirection: "row", height: VIEWFINDER_SIZE },
-  overlaySide: { flex: 1, backgroundColor: "rgba(15, 23, 42, 0.8)" },
+  overlaySide: { flex: 1, backgroundColor: "rgba(10, 10, 10, 0.8)" },
   viewfinder: { width: VIEWFINDER_SIZE, height: VIEWFINDER_SIZE, position: "relative" },
-  overlayBottom: { flex: 1, width: "100%", backgroundColor: "rgba(15, 23, 42, 0.8)", alignItems: "center", paddingTop: 40 },
-  scannerTitle: { color: "#f8fafc", fontSize: 28, fontWeight: "900", textAlign: "center", marginBottom: 8 },
-  scannerSubtitle: { color: "#94a3b8", fontSize: 16, fontWeight: "600", textAlign: "center", lineHeight: 24 },
-  cancelButton: { backgroundColor: "#ef4444", borderRadius: 20, paddingHorizontal: 32, paddingVertical: 16, borderWidth: 2, borderColor: "#ef4444", borderBottomWidth: 6, borderBottomColor: "#b91c1c" },
-  cancelText: { color: "#fff", fontSize: 18, fontWeight: "900" },
-  corner: { position: "absolute", width: 32, height: 32, borderColor: "#a3e635" },
+  overlayBottom: { flex: 1, width: "100%", backgroundColor: "rgba(10, 10, 10, 0.8)", alignItems: "center", paddingTop: spacing.xl },
+  scannerTitle: { fontFamily: 'Anton_400Regular', color: colors.white, fontSize: 32, textAlign: "center" },
+  corner: { position: "absolute", width: 32, height: 32, borderColor: colors.green },
   cornerTL: { top: 0, left: 0, borderTopWidth: 6, borderLeftWidth: 6, borderTopLeftRadius: 16 },
   cornerTR: { top: 0, right: 0, borderTopWidth: 6, borderRightWidth: 6, borderTopRightRadius: 16 },
   cornerBL: { bottom: 0, left: 0, borderBottomWidth: 6, borderLeftWidth: 6, borderBottomLeftRadius: 16 },
