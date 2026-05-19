@@ -157,11 +157,6 @@ export default function HomeScreen() {
               onPress={handleSaveName} 
             />
           </Animated.View>
-
-          {/* Floating Stickers */}
-          <Text style={[styles.sticker, { top: '15%', left: 10, transform: [{ rotate: '-15deg' }] }]}>💥</Text>
-          <Text style={[styles.sticker, { top: '20%', right: 10, transform: [{ rotate: '20deg' }] }]}>🔥</Text>
-
         </View>
       </KeyboardAvoidingView>
     );
