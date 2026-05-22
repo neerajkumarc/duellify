@@ -16,6 +16,28 @@ const _schema = i.schema({
     colors: i.entity({
       value: i.string(),
     }),
+    profiles: i.entity({
+      name: i.string(),
+      lastActiveAt: i.number().indexed(),
+      status: i.string(), // "idle" | "in-lobby" | "in-game"
+      avatarColor: i.string(), // "green" | "purple" | "orange" | "yellow" | "blue"
+      wins: i.number().optional(),
+      losses: i.number().optional(),
+    }),
+    friendships: i.entity({
+      status: i.string(), // "pending" | "accepted"
+      createdAt: i.number(),
+    }),
+    challenges: i.entity({
+      status: i.string().indexed(), // "pending" | "accepted" | "declined"
+      roomId: i.string(),
+      createdAt: i.number().indexed(),
+    }),
+    matchmakingPool: i.entity({
+      createdAt: i.number().indexed(),
+      roomId: i.string(),
+      status: i.string().indexed(), // "waiting" | "matched"
+    }),
   },
   rooms: {
     duel: {
@@ -25,10 +47,12 @@ const _schema = i.schema({
         isReady: i.any(),
         currentAnswer: i.any(),
         questionsAnswered: i.number(),
+        rematchRequested: i.any(),
       }),
       topics: {
         startGame: i.entity({
           startedAt: i.number(),
+          rematchCount: i.number().optional(),
         }),
         gameEvent: i.entity({
           type: i.string(),
@@ -48,6 +72,78 @@ const _schema = i.schema({
         on: "$users",
         has: "many",
         label: "linkedGuestUsers",
+      },
+    },
+    friendshipSender: {
+      forward: {
+        on: "friendships",
+        has: "one",
+        label: "sender",
+      },
+      reverse: {
+        on: "profiles",
+        has: "many",
+        label: "sentFriendships",
+      },
+    },
+    friendshipReceiver: {
+      forward: {
+        on: "friendships",
+        has: "one",
+        label: "receiver",
+      },
+      reverse: {
+        on: "profiles",
+        has: "many",
+        label: "receivedFriendships",
+      },
+    },
+    challengeChallenger: {
+      forward: {
+        on: "challenges",
+        has: "one",
+        label: "challenger",
+      },
+      reverse: {
+        on: "profiles",
+        has: "many",
+        label: "sentChallenges",
+      },
+    },
+    challengeChallenged: {
+      forward: {
+        on: "challenges",
+        has: "one",
+        label: "challenged",
+      },
+      reverse: {
+        on: "profiles",
+        has: "many",
+        label: "receivedChallenges",
+      },
+    },
+    matchmakingHost: {
+      forward: {
+        on: "matchmakingPool",
+        has: "one",
+        label: "host",
+      },
+      reverse: {
+        on: "profiles",
+        has: "many",
+        label: "matchmakingHost",
+      },
+    },
+    matchmakingGuest: {
+      forward: {
+        on: "matchmakingPool",
+        has: "one",
+        label: "guest",
+      },
+      reverse: {
+        on: "profiles",
+        has: "many",
+        label: "matchmakingGuest",
       },
     },
   },

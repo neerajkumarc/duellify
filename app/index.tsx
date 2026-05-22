@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   View,
   Text,
@@ -9,6 +9,7 @@ import {
   Modal,
   StyleSheet,
   ActivityIndicator,
+  ScrollView,
 } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { id } from "@instantdb/react-native";
@@ -17,68 +18,301 @@ import Animated, {
   FadeIn,
   FadeInDown,
   FadeInUp,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withTiming,
+  Easing,
 } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { db } from "@/lib/db";
+import { generateRandomUsername } from "@/lib/username";
 import { colors, layout, spacing } from "../constants/theme";
 import { CTAButton } from "../components/Button";
+
+type ScreenState = "onboarding" | "choose" | "duel-options" | "friends-list";
 
 export default function HomeScreen() {
   const router = useRouter();
   const { redirectRoomId } = useLocalSearchParams<{ redirectRoomId?: string }>();
   const [isLoaded, setIsLoaded] = useState(false);
+  const [profileId, setProfileId] = useState("");
   const [name, setName] = useState("");
+  const [avatarColor, setAvatarColor] = useState("green");
   const [joinCode, setJoinCode] = useState("");
-  const [screenState, setScreenState] = useState<"onboarding" | "choose" | "join">("onboarding");
+  const [screenState, setScreenState] = useState<ScreenState>("choose");
   const [showScanner, setShowScanner] = useState(false);
   const [scanned, setScanned] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
 
+  // Social & Matchmaking States
+  const [selectedUser, setSelectedUser] = useState<any | null>(null);
+  const [showUserModal, setShowUserModal] = useState(false);
+  const [isSearchingMatch, setIsSearchingMatch] = useState(false);
+  const [myPoolId, setMyPoolId] = useState<string | null>(null);
+  const [myPoolRoomId, setMyPoolRoomId] = useState<string | null>(null);
+
+  const processedChallenges = useRef<Record<string, boolean>>({});
+  const processedPools = useRef<Record<string, boolean>>({});
+
+  // Pulse animation for finding match
+  const pulseScale = useSharedValue(1);
   useEffect(() => {
-    const loadData = async () => {
+    if (isSearchingMatch) {
+      pulseScale.value = withRepeat(
+        withSequence(
+          withTiming(1.15, { duration: 800, easing: Easing.inOut(Easing.ease) }),
+          withTiming(1.0, { duration: 800, easing: Easing.inOut(Easing.ease) })
+        ),
+        -1,
+        false
+      );
+    } else {
+      pulseScale.value = 1;
+    }
+  }, [isSearchingMatch]);
+
+  const pulseStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: pulseScale.value }],
+  }));
+
+  // 1. Initial Load & Auto Profile Assignment
+  useEffect(() => {
+    const loadProfile = async () => {
       try {
-        const storedName = await AsyncStorage.getItem("userName");
-        if (storedName) {
-          setName(storedName);
-          if (redirectRoomId) {
-            router.replace({
-              pathname: "/lobby/[roomId]",
-              params: { roomId: redirectRoomId, isHost: "false" },
-            });
-          } else {
-            setScreenState("choose");
-          }
-        } else {
-          setScreenState("onboarding");
+        let storedProfileId = await AsyncStorage.getItem("profileId");
+        let storedName = await AsyncStorage.getItem("userName");
+        let storedColor = await AsyncStorage.getItem("avatarColor");
+
+        if (!storedProfileId) {
+          storedProfileId = id();
+          await AsyncStorage.setItem("profileId", storedProfileId);
+        }
+        if (!storedName) {
+          storedName = generateRandomUsername();
+          await AsyncStorage.setItem("userName", storedName);
+        }
+        if (!storedColor) {
+          const colorsList = ["green", "purple", "orange", "yellow", "blue"];
+          storedColor = colorsList[Math.floor(Math.random() * colorsList.length)];
+          await AsyncStorage.setItem("avatarColor", storedColor);
+        }
+
+        setProfileId(storedProfileId);
+        setName(storedName);
+        setAvatarColor(storedColor);
+
+        // Sync to database
+        db.transact([
+          db.tx.profiles[storedProfileId].update({
+            name: storedName,
+            lastActiveAt: Date.now(),
+            status: "idle",
+            avatarColor: storedColor,
+          }),
+        ]);
+
+        if (redirectRoomId) {
+          router.replace({
+            pathname: "/lobby/[roomId]",
+            params: { roomId: redirectRoomId, isHost: "false" },
+          });
         }
       } catch (err) {
-        setScreenState("onboarding");
+        console.error("Error loading profile", err);
       } finally {
         setIsLoaded(true);
       }
     };
-    loadData();
+    loadProfile();
   }, []);
 
+  // 2. Active Heartbeat (Every 10 seconds updates status & active timestamp)
+  useEffect(() => {
+    if (!profileId) return;
+
+    // First heartbeat on mount
+    db.transact([
+      db.tx.profiles[profileId].update({
+        lastActiveAt: Date.now(),
+        status: screenState === "choose" ? "idle" : "idle", // we will refine status tracking in lobby/duel
+      }),
+    ]);
+
+    const interval = setInterval(() => {
+      db.transact([
+        db.tx.profiles[profileId].update({
+          lastActiveAt: Date.now(),
+        }),
+      ]);
+    }, 10000);
+
+    return () => clearInterval(interval);
+  }, [profileId]);
+
+  // 3. Database Queries: Online Profiles
+  const [onlineThreshold, setOnlineThreshold] = useState(() => Date.now() - 25000);
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      setOnlineThreshold(Date.now() - 25000);
+    }, 5000); // refresh the query threshold every 5 seconds for near real-time updates
+    return () => clearInterval(interval);
+  }, []);
+
+  const { data: onlineData } = db.useQuery({
+    profiles: {
+      $: {
+        where: {
+          lastActiveAt: { $gt: onlineThreshold },
+        },
+      },
+    },
+  });
+
+  const [onlineProfiles, setOnlineProfiles] = useState<any[]>([]);
+
+  useEffect(() => {
+    if (onlineData?.profiles) {
+      setOnlineProfiles(
+        onlineData.profiles.filter((p: any) => p.id !== profileId)
+      );
+    }
+  }, [onlineData, profileId]);
+
+  // 4. Database Queries: Friendships (Sent and Received)
+  const { data: friendshipData } = db.useQuery(
+    profileId
+      ? {
+          profiles: {
+            $: {
+              where: { id: profileId },
+            },
+            sentFriendships: {
+              receiver: {},
+            },
+            receivedFriendships: {
+              sender: {},
+            },
+          },
+        }
+      : null
+  );
+
+  const myProfile = friendshipData?.profiles?.[0];
+  const sentFriendships = myProfile?.sentFriendships || [];
+  const receivedFriendships = myProfile?.receivedFriendships || [];
+  const pendingCount = receivedFriendships.filter((f: any) => f.status === "pending").length;
+
+  // 5. Database Queries: Challenges Listener (Incoming & Outgoing)
+  const { data: challengeData } = db.useQuery(
+    profileId
+      ? {
+          profiles: {
+            $: {
+              where: { id: profileId },
+            },
+            receivedChallenges: {
+              challenger: {},
+              $: {
+                where: { status: "pending" },
+              },
+            },
+            sentChallenges: {
+              challenged: {},
+              $: {
+                order: { createdAt: "desc" },
+              },
+            },
+          },
+        }
+      : null
+  );
+
+  const incomingChallenge = challengeData?.profiles?.[0]?.receivedChallenges?.[0];
+  const activeSentChallenge = challengeData?.profiles?.[0]?.sentChallenges?.[0];
+
+  // 6. Handle Outgoing Challenge Status Changes
+  useEffect(() => {
+    if (activeSentChallenge && activeSentChallenge.status === "accepted") {
+      if (processedChallenges.current[activeSentChallenge.id]) return;
+      processedChallenges.current[activeSentChallenge.id] = true;
+
+      router.push({
+        pathname: "/lobby/[roomId]",
+        params: { roomId: activeSentChallenge.roomId, isHost: "true" },
+      });
+      // Delete challenge record to clear the link
+      db.transact([db.tx.challenges[activeSentChallenge.id].delete()]);
+    }
+  }, [activeSentChallenge, router]);
+
+  // 7. Handle My Matchmaking Pool Status Changes
+  const { data: myPoolData } = db.useQuery(
+    myPoolId
+      ? {
+          matchmakingPool: {
+            guest: {},
+            $: {
+              where: { id: myPoolId },
+            },
+          },
+        }
+      : null
+  );
+
+  const myPool = myPoolData?.matchmakingPool?.[0];
+
+  // 7b. Query for all waiting matchmaking pools reactively to support imperative quick match
+  const { data: allPoolsData } = db.useQuery({
+    matchmakingPool: {
+      host: {},
+      $: {
+        where: {
+          status: "waiting",
+        },
+      },
+    },
+  });
+
+  useEffect(() => {
+    if (myPool && myPool.status === "matched" && myPool.guest && myPoolRoomId) {
+      if (processedPools.current[myPool.id]) return;
+      processedPools.current[myPool.id] = true;
+
+      setIsSearchingMatch(false);
+      const roomId = myPoolRoomId;
+      setMyPoolId(null);
+      setMyPoolRoomId(null);
+
+      router.push({
+        pathname: "/lobby/[roomId]",
+        params: { roomId, isHost: "true", autoStart: "true" },
+      });
+    }
+  }, [myPool, myPoolRoomId, router]);
+
+  // Profile Save (editing assigned username)
   const handleSaveName = async () => {
     if (!name.trim()) return;
     try {
       await AsyncStorage.setItem("userName", name.trim());
-      if (redirectRoomId) {
-        router.replace({
-          pathname: "/lobby/[roomId]",
-          params: { roomId: redirectRoomId, isHost: "false" },
-        });
-      } else {
-        setScreenState("choose");
+      if (profileId) {
+        db.transact([
+          db.tx.profiles[profileId].update({
+            name: name.trim(),
+          }),
+        ]);
       }
+      setScreenState("choose");
     } catch (err) {
       console.error(err);
     }
   };
 
-  const handleCreate = () => {
-    if (!name.trim()) return;
+  const handleCreateRoom = () => {
     const roomId = id().slice(0, 8);
     router.push({
       pathname: "/lobby/[roomId]",
@@ -86,11 +320,11 @@ export default function HomeScreen() {
     });
   };
 
-  const handleJoin = () => {
-    if (!name.trim() || !joinCode.trim()) return;
+  const handleJoinRoom = () => {
+    if (!joinCode.trim()) return;
     router.push({
       pathname: "/lobby/[roomId]",
-      params: { roomId: joinCode.trim(), isHost: "false" },
+      params: { roomId: joinCode.trim().toUpperCase(), isHost: "false" },
     });
   };
 
@@ -117,221 +351,769 @@ export default function HomeScreen() {
     }
   };
 
+  // Matchmaking (Quick Match) Logic
+  const handleQuickMatch = async () => {
+    setIsSearchingMatch(true);
+    try {
+      // Find waiting pool host !== us
+      const pools = allPoolsData?.matchmakingPool || [];
+
+      const activePools = pools.filter(
+        (p: any) => p.host?.id !== profileId && p.createdAt > Date.now() - 25000
+      );
+
+      if (activePools.length > 0) {
+        // Join the oldest available waiting pool
+        const matchPool = activePools[0];
+        db.transact([
+          db.tx.matchmakingPool[matchPool.id]
+            .update({ status: "matched" })
+            .link({ guest: profileId }),
+        ]);
+
+        setIsSearchingMatch(false);
+        router.push({
+          pathname: "/lobby/[roomId]",
+          params: { roomId: matchPool.roomId, isHost: "false", autoStart: "true" },
+        });
+      } else {
+        // Create matching pool and wait
+        const newPoolId = id();
+        const newRoomId = id().slice(0, 8);
+
+        db.transact([
+          db.tx.matchmakingPool[newPoolId].create({
+            status: "waiting",
+            roomId: newRoomId,
+            createdAt: Date.now(),
+          })
+          .link({ host: profileId }),
+        ]);
+
+        setMyPoolId(newPoolId);
+        setMyPoolRoomId(newRoomId);
+      }
+    } catch (err) {
+      console.error(err);
+      setIsSearchingMatch(false);
+    }
+  };
+
+  const handleCancelSearch = () => {
+    if (myPoolId) {
+      db.transact([db.tx.matchmakingPool[myPoolId].delete()]);
+    }
+    setMyPoolId(null);
+    setMyPoolRoomId(null);
+    setIsSearchingMatch(false);
+  };
+
+  // Friendship Actions
+  const getFriendship = (userId: string) => {
+    const sent = sentFriendships.find((f: any) => f.receiver?.id === userId);
+    if (sent) return { id: sent.id, status: sent.status, type: "sent" };
+
+    const received = receivedFriendships.find((f: any) => f.sender?.id === userId);
+    if (received) return { id: received.id, status: received.status, type: "received" };
+
+    return null;
+  };
+
+  const handleFriendAction = (targetUser: any) => {
+    const friendState = getFriendship(targetUser.id);
+
+    if (!friendState) {
+      // Send friend request
+      const fId = id();
+      db.transact([
+        db.tx.friendships[fId]
+          .create({ status: "pending", createdAt: Date.now() })
+          .link({ sender: profileId })
+          .link({ receiver: targetUser.id }),
+      ]);
+    } else if (friendState.status === "pending" && friendState.type === "received") {
+      // Accept friend request
+      db.transact([
+        db.tx.friendships[friendState.id].update({ status: "accepted" }),
+      ]);
+    } else {
+      // Remove friend / cancel request
+      db.transact([db.tx.friendships[friendState.id].delete()]);
+    }
+  };
+
+  // Challenge Action
+  const handleChallengeUser = (targetUser: any) => {
+    setShowUserModal(false);
+    const challengeRoomId = id().slice(0, 8);
+    const cId = id();
+
+    db.transact([
+      db.tx.challenges[cId]
+        .create({
+          status: "pending",
+          roomId: challengeRoomId,
+          createdAt: Date.now(),
+        })
+        .link({ challenger: profileId })
+        .link({ challenged: targetUser.id }),
+    ]);
+  };
+
+  // Accept Challenge
+  const handleAcceptChallenge = () => {
+    if (!incomingChallenge) return;
+
+    db.transact([
+      db.tx.challenges[incomingChallenge.id].update({ status: "accepted" }),
+      db.tx.profiles[profileId].update({ status: "in-lobby" }),
+    ]);
+
+    router.push({
+      pathname: "/lobby/[roomId]",
+      params: { roomId: incomingChallenge.roomId, isHost: "false" },
+    });
+  };
+
+  // Decline Challenge
+  const handleDeclineChallenge = () => {
+    if (!incomingChallenge) return;
+    db.transact([
+      db.tx.challenges[incomingChallenge.id].update({ status: "declined" }),
+    ]);
+  };
+
+  const getStatusColor = (status?: string) => {
+    switch (status) {
+      case "in-game":
+        return colors.orange;
+      case "in-lobby":
+        return colors.yellow;
+      default:
+        return colors.green;
+    }
+  };
+
+  const getStatusLabel = (status?: string) => {
+    switch (status) {
+      case "in-game":
+        return "⚔️ IN GAME";
+      case "in-lobby":
+        return "⏳ IN LOBBY";
+      default:
+        return "🟢 READY";
+    }
+  };
+
   if (!isLoaded) {
     return (
-      <View style={{ flex: 1, backgroundColor: colors.bgBlack, justifyContent: "center", alignItems: "center" }}>
+      <View style={styles.loadingContainer}>
         <ActivityIndicator size="large" color={colors.green} />
       </View>
     );
   }
 
-  if (screenState === "onboarding") {
-    return (
-      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1, backgroundColor: colors.bgBlack }}>
-        <View style={{ flex: 1, paddingHorizontal: layout.screenPaddingH, justifyContent: "center" }}>
-          
-          <Animated.View entering={FadeInDown.delay(100).springify()} style={{ marginBottom: spacing.xxl, alignItems: "center" }}>
-            <Text style={{ fontSize: 72, marginBottom: spacing.md }}>🎮</Text>
-            <Text style={[styles.title, { color: colors.white }]}>
-              WELCOME TO
-            </Text>
-            <Text style={[styles.title, { color: colors.green, fontSize: 80, lineHeight: 80 }]}>
-              DUELLIFY
-            </Text>
-          </Animated.View>
-
-          <Animated.View entering={FadeInUp.delay(200).springify()}>
-            <Text style={styles.label}>WHAT'S YOUR NAME?</Text>
-            <TextInput
-              value={name}
-              onChangeText={setName}
-              placeholder="ENTER NAME"
-              placeholderTextColor={colors.white + "80"}
-              maxLength={16}
-              style={[styles.input, { marginBottom: spacing.lg }]}
-            />
-            <CTAButton 
-              label="CONTINUE 🚀" 
-              color="green" 
-              disabled={!name.trim()} 
-              onPress={handleSaveName} 
-            />
-          </Animated.View>
-        </View>
-      </KeyboardAvoidingView>
-    );
-  }
-
-  if (screenState === "choose") {
-    return (
-      <View style={{ flex: 1, backgroundColor: colors.bgBlack, paddingHorizontal: layout.screenPaddingH, paddingTop: spacing.xl }}>
-        {/* Profile Header */}
-        <Animated.View entering={FadeInDown.delay(50).springify()} style={{ flexDirection: "row", alignItems: "center", marginBottom: spacing.md }}>
-          <TouchableOpacity onPress={() => setScreenState("onboarding")} activeOpacity={0.7} style={{ flexDirection: "row", alignItems: "center" }}>
-            <View style={styles.avatar}>
-              <Text style={styles.avatarText}>{name.charAt(0).toUpperCase()}</Text>
-            </View>
-            <View style={{ marginLeft: spacing.md }}>
-              <Text style={{ color: colors.white, fontFamily: 'Anton_400Regular', fontSize: 16 }}>{name}</Text>
-              <Text style={{ color: colors.green, fontFamily: 'Anton_400Regular', fontSize: 14 }}>EDIT PROFILE</Text>
-            </View>
-          </TouchableOpacity>
-        </Animated.View>
-
-        {/* Title */}
-        <Animated.View entering={FadeInDown.delay(100).springify()} style={{ marginBottom: spacing.md }}>
-          <Text style={[styles.title, { color: colors.white, fontSize: 36, lineHeight: 36 }]}>
-            CHOOSE YOUR
-          </Text>
-          <Text style={[styles.title, { color: colors.green, fontSize: 48, lineHeight: 48 }]}>
-            DUEL ⚔️
-          </Text>
-        </Animated.View>
-
-        {/* Math Duel Card */}
-        <Animated.View entering={FadeInDown.delay(150).springify()}>
-          <TouchableOpacity onPress={() => setScreenState("join")} activeOpacity={1} style={[styles.card, { backgroundColor: colors.white }]}>
-            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginBottom: spacing.md }}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.cardTag}>FAST-PACED</Text>
-                <Text style={styles.cardTitle}>MATH DUEL</Text>
-                <Text style={styles.cardSubtitle}>OUTSMART RIVALS IN CALCULATION</Text>
-              </View>
-              <Text style={{ fontSize: 48 }}>🧮</Text>
-            </View>
-          </TouchableOpacity>
-        </Animated.View>
-
-        {/* Flag Guessing Card */}
-        <Animated.View entering={FadeInDown.delay(200).springify()}>
-          <View style={[styles.card, { backgroundColor: colors.offwhite, opacity: 0.8 }]}>
-            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginBottom: spacing.md }}>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.cardTag, { backgroundColor: colors.purple }]}>COMING SOON</Text>
-                <Text style={styles.cardTitle}>FLAG GUESSING</Text>
-                <Text style={styles.cardSubtitle}>IDENTIFY FLAGS FROM AROUND THE WORLD</Text>
-              </View>
-              <Text style={{ fontSize: 48 }}>🌍</Text>
-            </View>
-          </View>
-        </Animated.View>
-      </View>
-    );
-  }
-
-  // "join" state handles Create Room / Join Room explicitly
+  // ── Unified rendering based on screenState ──
   return (
-    <KeyboardAvoidingView
-      behavior={Platform.OS === "ios" ? "padding" : "height"}
-      style={{ flex: 1, backgroundColor: colors.bgBlack }}
-    >
-      <View style={{ flex: 1, paddingHorizontal: layout.screenPaddingH, paddingTop: spacing.xl }}>
-        <TouchableOpacity onPress={() => setScreenState("choose")} style={[styles.backButton, { marginBottom: spacing.xs }]}>
-          <Text style={styles.backButtonText}>← BACK</Text>
-        </TouchableOpacity>
-
-        <Animated.View entering={FadeIn.springify()} style={{ marginBottom: spacing.xs }}>
-          <Text style={[styles.title, { color: colors.white, fontSize: 36, lineHeight: 36 }]}>
-            PLAY WITH
-          </Text>
-          <Text style={[styles.title, { color: colors.purple, fontSize: 48, lineHeight: 48 }]}>
-            A FRIEND
-          </Text>
-        </Animated.View>
-
-        <Animated.View 
-          entering={FadeIn.springify()} 
-          style={{ gap: spacing.sm, paddingBottom: spacing.lg }}
+    <View style={{ flex: 1, backgroundColor: colors.bgBlack }}>
+      
+      {/* 1. Onboarding Screen */}
+      {screenState === "onboarding" && (
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+          style={{ flex: 1 }}
         >
-          {/* Host Card */}
-          <View style={[styles.card, { backgroundColor: colors.white, padding: spacing.md, marginBottom: 0 }]}>
-            <Text style={styles.cardTag}>MULTIPLAYER</Text>
-            <Text style={[styles.cardTitle, { fontSize: 28, marginBottom: spacing.xs }]}>HOST A DUEL</Text>
-            <CTAButton label="🎮 CREATE ROOM" color="green" onPress={handleCreate} />
-          </View>
+          <View style={{ flex: 1, paddingHorizontal: layout.screenPaddingH, justifyContent: "center" }}>
+            <Animated.View
+              entering={FadeInDown.delay(100).springify()}
+              style={{ marginBottom: spacing.xxl, alignItems: "center" }}
+            >
+              <Text style={{ fontSize: 72, marginBottom: spacing.md }}>🛡️</Text>
+              <Text style={[styles.title, { color: colors.white }]}>EDIT YOUR</Text>
+              <Text style={[styles.title, { color: colors.green, fontSize: 80, lineHeight: 80 }]}>
+                PROFILE
+              </Text>
+            </Animated.View>
 
-          {/* Join Card */}
-          <View style={[styles.card, { backgroundColor: colors.offwhite, padding: spacing.md, marginBottom: 0 }]}>
-            <Text style={[styles.cardTag, { backgroundColor: colors.purple }]}>CONNECT</Text>
-            <Text style={[styles.cardTitle, { fontSize: 28, marginBottom: spacing.xs }]}>JOIN A DUEL</Text>
-            
-            <View style={{ gap: spacing.xs }}>
-              <CTAButton label="📸 SCAN QR CODE" color="purple" onPress={handleOpenScanner} />
-
+            <Animated.View entering={FadeInUp.delay(200).springify()}>
+              <Text style={styles.label}>ENTER NEW USERNAME</Text>
               <TextInput
-                value={joinCode}
-                onChangeText={setJoinCode}
-                placeholder="ENTER 8-DIGIT ROOM CODE"
-                placeholderTextColor={colors.black + "60"}
-                autoCapitalize="characters"
-                autoCorrect={false}
-                style={[styles.input, { 
-                  marginVertical: spacing.xs, 
-                  backgroundColor: colors.white, 
-                  color: colors.black, 
-                  borderColor: colors.black,
-                  fontSize: 20,
-                  paddingVertical: spacing.md,
-                  textAlign: 'center'
-                }]}
+                value={name}
+                onChangeText={setName}
+                placeholder="ENTER NAME"
+                placeholderTextColor={colors.white + "80"}
+                maxLength={16}
+                style={[styles.input, { marginBottom: spacing.lg }]}
               />
-
-              <CTAButton label="⚔️ JOIN DUEL" color="green" onPress={handleJoin} disabled={!joinCode.trim()} />
-            </View>
-          </View>
-        </Animated.View>
-      </View>
-
-      {/* QR Scanner Modal from old index */}
-      <Modal visible={showScanner} animationType="slide" presentationStyle="fullScreen">
-        <View style={styles.scannerContainer}>
-          <CameraView
-            style={StyleSheet.absoluteFillObject}
-            facing="back"
-            barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
-            onBarcodeScanned={scanned ? undefined : handleBarCodeScanned}
-            autofocus="on"
-          />
-          <View style={styles.scannerOverlay}>
-            <View style={styles.overlayTop}>
-              <Text style={styles.scannerTitle}>SCAN ROOM CODE</Text>
-            </View>
-            <View style={styles.overlayMiddle}>
-              <View style={styles.overlaySide} />
-              <View style={styles.viewfinder}>
-                <View style={[styles.corner, styles.cornerTL]} />
-                <View style={[styles.corner, styles.cornerTR]} />
-                <View style={[styles.corner, styles.cornerBL]} />
-                <View style={[styles.corner, styles.cornerBR]} />
+              <View style={{ gap: spacing.md }}>
+                <CTAButton
+                  label="SAVE PROFILE 💾"
+                  color="green"
+                  disabled={!name.trim()}
+                  onPress={handleSaveName}
+                />
+                <CTAButton
+                  label="CANCEL"
+                  color="white"
+                  variant="outline"
+                  onPress={() => setScreenState("choose")}
+                />
               </View>
-              <View style={styles.overlaySide} />
+            </Animated.View>
+          </View>
+        </KeyboardAvoidingView>
+      )}
+
+      {/* 2. Choose Duel Screen */}
+      {screenState === "choose" && (
+        <View style={{ flex: 1, paddingTop: spacing.xl }}>
+          {/* Profile Header */}
+          <Animated.View
+            entering={FadeInDown.delay(50).springify()}
+            style={styles.profileHeader}
+          >
+            <TouchableOpacity
+              onPress={() => setScreenState("onboarding")}
+              activeOpacity={0.7}
+              style={{ flexDirection: "row", alignItems: "center", flex: 1 }}
+            >
+              <View style={[styles.avatar, { backgroundColor: colors[avatarColor as keyof typeof colors] || colors.green }]}>
+                <Text style={styles.avatarText}>{name.charAt(0).toUpperCase()}</Text>
+              </View>
+              <View style={{ marginLeft: spacing.md }}>
+                <Text style={styles.profileName}>{name}</Text>
+                <Text style={{ color: colors.green, fontFamily: "Anton_400Regular", fontSize: 14 }}>
+                  ✏️ EDIT USERNAME
+                </Text>
+              </View>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              onPress={() => setScreenState("friends-list")}
+              activeOpacity={0.7}
+              style={styles.friendsNavBtn}
+            >
+              <Ionicons name="people" size={24} color={colors.black} />
+              <Text style={styles.friendsNavText}>FRIENDS</Text>
+              {pendingCount > 0 && (
+                <View style={styles.friendsBadge}>
+                  <Text style={styles.friendsBadgeText}>{pendingCount}</Text>
+                </View>
+              )}
+            </TouchableOpacity>
+          </Animated.View>
+
+          {/* Stories Bar (Online Users) */}
+          <View style={styles.storiesContainer}>
+            <Text style={styles.storiesTitle}>ONLINE USER STORIES</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.storiesScroll}>
+              {/* Me (First Story) */}
+              <TouchableOpacity
+                onPress={() => setScreenState("onboarding")}
+                activeOpacity={0.8}
+                style={styles.storyWrapper}
+              >
+                <View style={[styles.storyRing, { borderColor: colors.green }]}>
+                  <View style={[styles.storyAvatar, { backgroundColor: colors[avatarColor as keyof typeof colors] || colors.green }]}>
+                    <Text style={styles.storyText}>{name.charAt(0).toUpperCase()}</Text>
+                  </View>
+                  <View style={styles.storyPencil}>
+                    <Ionicons name="pencil" size={10} color={colors.white} />
+                  </View>
+                </View>
+                <Text style={styles.storyName}>YOU</Text>
+              </TouchableOpacity>
+
+              {/* Other Online Players */}
+              {onlineProfiles.length === 0 ? (
+                <View style={styles.noPlayersStory}>
+                  <Text style={styles.noPlayersStoryText}>WAITING FOR PLAYERS... ⏳</Text>
+                </View>
+              ) : (
+                onlineProfiles.map((p: any) => (
+                  <TouchableOpacity
+                    key={p.id}
+                    onPress={() => {
+                      setSelectedUser(p);
+                      setShowUserModal(true);
+                    }}
+                    activeOpacity={0.8}
+                    style={styles.storyWrapper}
+                  >
+                    <View style={[styles.storyRing, { borderColor: getStatusColor(p.status) }]}>
+                      <View style={[styles.storyAvatar, { backgroundColor: colors[p.avatarColor as keyof typeof colors] || colors.purple }]}>
+                        <Text style={styles.storyText}>{p.name.charAt(0).toUpperCase()}</Text>
+                      </View>
+                    </View>
+                    <Text style={styles.storyName} numberOfLines={1}>
+                      {p.name}
+                    </Text>
+                  </TouchableOpacity>
+                ))
+              )}
+            </ScrollView>
+          </View>
+
+          {/* Title */}
+          <Animated.View
+            entering={FadeInDown.delay(100).springify()}
+            style={{ marginBottom: spacing.md, paddingHorizontal: layout.screenPaddingH }}
+          >
+            <Text style={[styles.title, { color: colors.white, fontSize: 36, lineHeight: 36, textAlign: "left" }]}>
+              CHOOSE YOUR
+            </Text>
+            <Text style={[styles.title, { color: colors.green, fontSize: 48, lineHeight: 48, textAlign: "left" }]}>
+              DUEL ⚔️
+            </Text>
+          </Animated.View>
+
+          {/* Game list scroll */}
+          <ScrollView contentContainerStyle={{ paddingHorizontal: layout.screenPaddingH, paddingBottom: spacing.xl }}>
+            {/* Math Duel Card */}
+            <Animated.View entering={FadeInDown.delay(150).springify()}>
+              <TouchableOpacity
+                onPress={() => setScreenState("duel-options")}
+                activeOpacity={0.8}
+                style={[styles.card, { backgroundColor: colors.white }]}
+              >
+                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginBottom: spacing.md }}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.cardTag}>FAST-PACED</Text>
+                    <Text style={styles.cardTitle}>MATH DUEL</Text>
+                    <Text style={styles.cardSubtitle}>OUTSMART RIVALS IN CALCULATION</Text>
+                  </View>
+                  <Text style={{ fontSize: 48 }}>🧮</Text>
+                </View>
+              </TouchableOpacity>
+            </Animated.View>
+
+            {/* Flag Guessing Card */}
+            <Animated.View entering={FadeInDown.delay(200).springify()}>
+              <View style={[styles.card, { backgroundColor: colors.offwhite, opacity: 0.8 }]}>
+                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginBottom: spacing.md }}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.cardTag, { backgroundColor: colors.purple }]}>COMING SOON</Text>
+                    <Text style={styles.cardTitle}>FLAG GUESSING</Text>
+                    <Text style={styles.cardSubtitle}>IDENTIFY FLAGS FROM AROUND THE WORLD</Text>
+                  </View>
+                  <Text style={{ fontSize: 48 }}>🌍</Text>
+                </View>
+              </View>
+            </Animated.View>
+          </ScrollView>
+        </View>
+      )}
+
+      {/* 3. Duel Options Screen */}
+      {screenState === "duel-options" && (
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+          style={{ flex: 1 }}
+        >
+          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: layout.screenPaddingH, paddingTop: spacing.xl, paddingBottom: spacing.xl }}>
+            <TouchableOpacity
+              onPress={() => setScreenState("choose")}
+              style={[styles.backButton, { marginBottom: spacing.md }]}
+            >
+              <Text style={styles.backButtonText}>← BACK</Text>
+            </TouchableOpacity>
+
+            <Animated.View entering={FadeIn.springify()} style={{ marginBottom: spacing.md }}>
+              <Text style={[styles.title, { color: colors.white, fontSize: 36, lineHeight: 36 }]}>
+                PLAY MATH
+              </Text>
+              <Text style={[styles.title, { color: colors.purple, fontSize: 48, lineHeight: 48 }]}>
+                DUEL ⚔️
+              </Text>
+            </Animated.View>
+
+            <Animated.View entering={FadeIn.springify()} style={{ gap: spacing.md }}>
+              {/* Quick Match Card */}
+              <View style={[styles.card, { backgroundColor: colors.white, padding: spacing.md }]}>
+                <Text style={styles.cardTag}>AUTOMATED</Text>
+                <Text style={[styles.cardTitle, { fontSize: 28, marginBottom: spacing.xs }]}>⚡ QUICK MATCH</Text>
+                <Text style={{ fontFamily: "Anton_400Regular", color: colors.black, fontSize: 14, marginBottom: spacing.md }}>
+                  MATCH RANDOMLY WITH ANY ONLINE PLAYER INSTANTLY!
+                </Text>
+                <CTAButton label="⚡ FIND MATCH" color="green" onPress={handleQuickMatch} />
+              </View>
+
+              {/* Friends Duel Card */}
+              <View style={[styles.card, { backgroundColor: colors.white, padding: spacing.md }]}>
+                <Text style={[styles.cardTag, { backgroundColor: colors.purple }]}>SOCIAL</Text>
+                <Text style={[styles.cardTitle, { fontSize: 28, marginBottom: spacing.xs }]}>👥 DUEL FRIEND</Text>
+                <Text style={{ fontFamily: "Anton_400Regular", color: colors.black, fontSize: 14, marginBottom: spacing.md }}>
+                  CHALLENGE YOUR FRIENDS OR ACTIVE ONLINE PLAYERS!
+                </Text>
+                <View style={{ position: "relative", alignSelf: "stretch" }}>
+                  <CTAButton
+                    label="👥 CHALLENGE FRIEND"
+                    color="green"
+                    onPress={() => setScreenState("friends-list")}
+                  />
+                  {pendingCount > 0 && (
+                    <View style={styles.friendsCardBadge}>
+                      <Text style={styles.friendsBadgeText}>{pendingCount}</Text>
+                    </View>
+                  )}
+                </View>
+              </View>
+
+              {/* Custom Room Card */}
+              <View style={[styles.card, { backgroundColor: colors.white, padding: spacing.md }]}>
+                <Text style={styles.cardTag}>MULTIPLAYER</Text>
+                <Text style={[styles.cardTitle, { fontSize: 28, marginBottom: spacing.xs }]}>🔑 CUSTOM ROOM</Text>
+
+                <View style={{ gap: spacing.sm, marginTop: spacing.xs }}>
+                  <CTAButton label="🎮 CREATE ROOM CODE" color="green" onPress={handleCreateRoom} />
+
+                  <View style={styles.dividerRow}>
+                    <View style={styles.dividerLine} />
+                    <Text style={styles.dividerText}>OR</Text>
+                    <View style={styles.dividerLine} />
+                  </View>
+
+                  <CTAButton label="📸 SCAN QR CODE" color="purple" onPress={handleOpenScanner} />
+
+                  <TextInput
+                    value={joinCode}
+                    onChangeText={setJoinCode}
+                    placeholder="ENTER 8-DIGIT ROOM CODE"
+                    placeholderTextColor={colors.black + "60"}
+                    autoCapitalize="characters"
+                    autoCorrect={false}
+                    style={styles.joinInput}
+                  />
+
+                  <CTAButton
+                    label="⚔️ JOIN DUEL"
+                    color="green"
+                    onPress={handleJoinRoom}
+                    disabled={!joinCode.trim()}
+                  />
+                </View>
+              </View>
+            </Animated.View>
+          </ScrollView>
+
+          {/* QR Scanner Modal */}
+          <Modal visible={showScanner} animationType="slide" presentationStyle="fullScreen">
+            <View style={styles.scannerContainer}>
+              <CameraView
+                style={StyleSheet.absoluteFillObject}
+                facing="back"
+                barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
+                onBarcodeScanned={scanned ? undefined : handleBarCodeScanned}
+                autofocus="on"
+              />
+              <View style={styles.scannerOverlay}>
+                <View style={styles.overlayTop}>
+                  <Text style={styles.scannerTitle}>SCAN ROOM CODE</Text>
+                </View>
+                <View style={styles.overlayMiddle}>
+                  <View style={styles.overlaySide} />
+                  <View style={styles.viewfinder}>
+                    <View style={[styles.corner, styles.cornerTL]} />
+                    <View style={[styles.corner, styles.cornerTR]} />
+                    <View style={[styles.corner, styles.cornerBL]} />
+                    <View style={[styles.corner, styles.cornerBR]} />
+                  </View>
+                  <View style={styles.overlaySide} />
+                </View>
+                <View style={styles.overlayBottom}>
+                  <CTAButton label="CANCEL" color="white" variant="filled" onPress={() => setShowScanner(false)} />
+                </View>
+              </View>
             </View>
-            <View style={styles.overlayBottom}>
-              <CTAButton label="CANCEL" color="white" variant="filled" onPress={() => setShowScanner(false)} />
+          </Modal>
+        </KeyboardAvoidingView>
+      )}
+
+      {/* 4. Friends & Pending List Screen */}
+      {screenState === "friends-list" && (
+        <View style={{ flex: 1, paddingHorizontal: layout.screenPaddingH, paddingTop: spacing.xl }}>
+          <TouchableOpacity
+            onPress={() => setScreenState("choose")}
+            style={[styles.backButton, { marginBottom: spacing.md }]}
+          >
+            <Text style={styles.backButtonText}>← BACK</Text>
+          </TouchableOpacity>
+
+          <Animated.View entering={FadeIn.springify()} style={{ marginBottom: spacing.md }}>
+            <Text style={[styles.title, { color: colors.white, fontSize: 36, lineHeight: 36 }]}>
+              YOUR
+            </Text>
+            <Text style={[styles.title, { color: colors.green, fontSize: 48, lineHeight: 48 }]}>
+              FRIENDS 👥
+            </Text>
+          </Animated.View>
+
+          <ScrollView contentContainerStyle={{ paddingBottom: spacing.xl }}>
+            {/* Pending Requests */}
+            {(() => {
+              const pendingRequests = receivedFriendships.filter((f: any) => f.status === "pending");
+              if (pendingRequests.length === 0) return null;
+              return (
+                <View style={{ marginBottom: spacing.lg }}>
+                  <Text style={styles.sectionHeader}>PENDING REQUESTS ({pendingRequests.length})</Text>
+                  <View style={{ gap: spacing.sm }}>
+                    {pendingRequests.map((req: any) => (
+                      <View key={req.id} style={[styles.friendCard, { backgroundColor: colors.purple }]}>
+                        <View style={styles.friendAvatar}>
+                          <Text style={styles.friendAvatarText}>
+                            {req.sender?.name?.charAt(0).toUpperCase() || "?"}
+                          </Text>
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.friendName}>{req.sender?.name || "Player"}</Text>
+                          <Text style={styles.friendStatusText}>Sent you a friend request!</Text>
+                        </View>
+                        <View style={{ flexDirection: "row", gap: 6 }}>
+                          <TouchableOpacity
+                            onPress={() => handleFriendAction(req.sender)}
+                            style={styles.friendCardBtnAccept}
+                          >
+                            <Ionicons name="checkmark" size={18} color={colors.white} />
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            onPress={() => handleFriendAction(req.sender)}
+                            style={styles.friendCardBtnDecline}
+                          >
+                            <Ionicons name="close" size={18} color={colors.white} />
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    ))}
+                  </View>
+                </View>
+              );
+            })()}
+
+            {/* Friends list */}
+            {(() => {
+              const friends: any[] = [];
+              sentFriendships.forEach((f: any) => {
+                if (f.status === "accepted" && f.receiver) friends.push(f.receiver);
+              });
+              receivedFriendships.forEach((f: any) => {
+                if (f.status === "accepted" && f.sender) friends.push(f.sender);
+              });
+
+              return (
+                <View>
+                  <Text style={styles.sectionHeader}>ALL FRIENDS ({friends.length})</Text>
+                  {friends.length === 0 ? (
+                    <View style={styles.emptyFriendsCard}>
+                      <Text style={styles.emptyFriendsText}>NO FRIENDS ADDED YET 👤</Text>
+                      <Text style={styles.emptyFriendsSubtext}>
+                        Tap online user stories on the main screen to send friend requests!
+                      </Text>
+                    </View>
+                  ) : (
+                    <View style={{ gap: spacing.sm }}>
+                      {friends.map((friend: any) => (
+                        <TouchableOpacity
+                          key={friend.id}
+                          onPress={() => {
+                            setSelectedUser(friend);
+                            setShowUserModal(true);
+                          }}
+                          activeOpacity={0.8}
+                          style={[styles.friendCard, { backgroundColor: colors.white }]}
+                        >
+                          <View style={[styles.friendAvatar, { backgroundColor: colors[friend.avatarColor as keyof typeof colors] || colors.green }]}>
+                            <Text style={styles.friendAvatarText}>{friend.name.charAt(0).toUpperCase()}</Text>
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text style={[styles.friendName, { color: colors.black }]}>{friend.name}</Text>
+                            <Text style={[styles.friendStatusText, { color: colors.black + "80" }]}>
+                              WINS: {friend.wins || 0} | LOSSES: {friend.losses || 0}
+                            </Text>
+                          </View>
+                          <TouchableOpacity
+                            onPress={() => handleChallengeUser(friend)}
+                            style={[styles.friendCardBtnChallenge, { backgroundColor: colors.green }]}
+                          >
+                            <Text style={styles.friendChallengeBtnText}>⚔️ DUEL</Text>
+                          </TouchableOpacity>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  )}
+                </View>
+              );
+            })()}
+          </ScrollView>
+        </View>
+      )}
+
+      {/* ── GLOBAL OVERLAYS & MODALS ── */}
+
+      {/* 1. Searching Match / Quick Match Overlay */}
+      {isSearchingMatch && (
+        <View style={styles.matchmakingOverlay}>
+          <Animated.View style={[styles.matchmakingRing, pulseStyle]}>
+            <Text style={{ fontSize: 72 }}>⚡</Text>
+          </Animated.View>
+          <Text style={styles.matchmakingTitle}>FINDING RIVAL...</Text>
+          <Text style={styles.matchmakingSub}>SEARCHING AUTOMATICALLY FOR AN ACTIVE PLAYER</Text>
+          <View style={{ width: "80%", maxWidth: 300, marginTop: spacing.xl }}>
+            <CTAButton label="CANCEL SEARCH" color="white" onPress={handleCancelSearch} />
+          </View>
+        </View>
+      )}
+
+      {/* 2. Incoming Challenge Overlay Banner */}
+      {incomingChallenge && incomingChallenge.challenger && (
+        <Modal visible={true} transparent={true} animationType="slide">
+          <View style={styles.challengeModalContainer}>
+            <View style={styles.challengeCard}>
+              <Text style={styles.challengeIcon}>⚔️</Text>
+              <Text style={styles.challengeTitle}>DUEL CHALLENGE!</Text>
+              <Text style={styles.challengeMsg}>
+                <Text style={{ color: colors.green }}>
+                  {incomingChallenge.challenger.name}
+                </Text>{" "}
+                HAS CHALLENGED YOU TO A FAST-PACED MATH DUEL!
+              </Text>
+              <View style={{ width: "100%", gap: spacing.sm, marginTop: spacing.md }}>
+                <CTAButton label="⚔️ ACCEPT DUEL" color="green" onPress={handleAcceptChallenge} />
+                <CTAButton label="DECLINE" color="orange" variant="outline" onPress={handleDeclineChallenge} />
+              </View>
             </View>
           </View>
+        </Modal>
+      )}
+
+      {/* 3. Player Detail & Action Modal */}
+      <Modal
+        visible={showUserModal && selectedUser !== null}
+        transparent={true}
+        animationType="fade"
+        onRequestClose={() => setShowUserModal(false)}
+      >
+        <View style={styles.userModalContainer}>
+          {selectedUser && (
+            <View style={styles.userModalCard}>
+              {/* Avatar circle */}
+              <View style={[styles.userModalAvatar, { backgroundColor: colors[selectedUser.avatarColor as keyof typeof colors] || colors.purple }]}>
+                <Text style={styles.userModalAvatarText}>
+                  {selectedUser.name.charAt(0).toUpperCase()}
+                </Text>
+              </View>
+
+              <Text style={styles.userModalName}>{selectedUser.name}</Text>
+
+              {/* Status ring tag */}
+              <View style={[styles.userStatusTag, { borderColor: getStatusColor(selectedUser.status) }]}>
+                <Text style={[styles.userStatusText, { color: getStatusColor(selectedUser.status) }]}>
+                  {getStatusLabel(selectedUser.status)}
+                </Text>
+              </View>
+
+              {/* Wins / Losses stats */}
+              <View style={styles.statsCard}>
+                <View style={styles.statsCol}>
+                  <Text style={styles.statsNum}>{selectedUser.wins || 0}</Text>
+                  <Text style={styles.statsLbl}>WINS 🏆</Text>
+                </View>
+                <View style={styles.statsDivider} />
+                <View style={styles.statsCol}>
+                  <Text style={styles.statsNum}>{selectedUser.losses || 0}</Text>
+                  <Text style={styles.statsLbl}>LOSSES 💀</Text>
+                </View>
+              </View>
+
+              {/* Action Rows */}
+              <View style={{ width: "100%", gap: spacing.sm, marginTop: spacing.md }}>
+                {/* Challenge Button (only available if user is idle) */}
+                <CTAButton
+                  label="⚔️ CHALLENGE DUEL"
+                  color="green"
+                  disabled={selectedUser.status !== "idle"}
+                  onPress={() => handleChallengeUser(selectedUser)}
+                />
+
+                {/* Friend actions */}
+                {(() => {
+                  const friendState = getFriendship(selectedUser.id);
+                  if (!friendState) {
+                    return (
+                      <CTAButton
+                        label="➕ ADD FRIEND"
+                        color="purple"
+                        onPress={() => handleFriendAction(selectedUser)}
+                      />
+                    );
+                  }
+                  if (friendState.status === "pending") {
+                    if (friendState.type === "sent") {
+                      return (
+                        <CTAButton
+                          label="⏳ REQUEST SENT (CANCEL)"
+                          color="orange"
+                          variant="outline"
+                          onPress={() => handleFriendAction(selectedUser)}
+                        />
+                      );
+                    } else {
+                      return (
+                        <CTAButton
+                          label="✅ ACCEPT REQUEST"
+                          color="purple"
+                          onPress={() => handleFriendAction(selectedUser)}
+                        />
+                      );
+                    }
+                  }
+                  return (
+                    <CTAButton
+                      label="👥 REMOVE FRIEND"
+                      color="wrong"
+                      variant="outline"
+                      onPress={() => handleFriendAction(selectedUser)}
+                    />
+                  );
+                })()}
+
+                <CTAButton
+                  label="CLOSE"
+                  color="black"
+                  variant="outline"
+                  onPress={() => setShowUserModal(false)}
+                />
+              </View>
+            </View>
+          )}
         </View>
       </Modal>
-    </KeyboardAvoidingView>
+
+    </View>
   );
 }
 
 const VIEWFINDER_SIZE = 250;
 
 const styles = StyleSheet.create({
+  loadingContainer: {
+    flex: 1,
+    backgroundColor: colors.bgBlack,
+    justifyContent: "center",
+    alignItems: "center",
+  },
   title: {
-    fontFamily: 'Anton_400Regular',
+    fontFamily: "Anton_400Regular",
     fontSize: 64,
     lineHeight: 64,
-    textAlign: 'center',
-    textTransform: 'uppercase',
+    textAlign: "center",
+    textTransform: "uppercase",
   },
   label: {
-    fontFamily: 'Anton_400Regular',
+    fontFamily: "Anton_400Regular",
     fontSize: 20,
     color: colors.white,
     marginBottom: spacing.sm,
-    textTransform: 'uppercase',
+    textTransform: "uppercase",
   },
   input: {
     backgroundColor: colors.black,
@@ -341,28 +1123,126 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.md,
     fontSize: 24,
-    fontFamily: 'Anton_400Regular',
+    fontFamily: "Anton_400Regular",
     color: colors.white,
-    textTransform: 'uppercase',
+    textTransform: "uppercase",
   },
-  sticker: {
-    position: 'absolute',
-    fontSize: 48,
+  profileHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: spacing.sm,
+    paddingHorizontal: layout.screenPaddingH,
+  },
+  profileName: {
+    color: colors.white,
+    fontFamily: "Anton_400Regular",
+    fontSize: 20,
   },
   avatar: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    borderWidth: layout.cardBorderWidth,
+    borderColor: colors.black,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  avatarText: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 28,
+    color: colors.black,
+  },
+  friendsNavBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: colors.white,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+    borderRadius: layout.borderRadius.pill,
+    borderWidth: layout.cardBorderWidth,
+    borderColor: colors.black,
+    gap: 6,
+    position: "relative",
+  },
+  friendsNavText: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 14,
+    color: colors.black,
+  },
+  // Stories Bar Styles
+  storiesContainer: {
+    marginVertical: spacing.md,
+  },
+  storiesTitle: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 14,
+    color: colors.white + "80",
+    letterSpacing: 1.5,
+    paddingHorizontal: layout.screenPaddingH,
+    marginBottom: spacing.xs,
+  },
+  storiesScroll: {
+    paddingHorizontal: layout.screenPaddingH,
+    alignItems: "center",
+    gap: 14,
+  },
+  storyWrapper: {
+    alignItems: "center",
+    width: 72,
+  },
+  storyRing: {
     width: 64,
     height: 64,
     borderRadius: 32,
-    backgroundColor: colors.green,
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.black,
-    justifyContent: 'center',
-    alignItems: 'center',
+    borderWidth: 3,
+    padding: 2,
+    justifyContent: "center",
+    alignItems: "center",
+    position: "relative",
   },
-  avatarText: {
-    fontFamily: 'Anton_400Regular',
-    fontSize: 32,
+  storyAvatar: {
+    width: "100%",
+    height: "100%",
+    borderRadius: 28,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  storyText: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 24,
     color: colors.black,
+  },
+  storyPencil: {
+    position: "absolute",
+    bottom: -2,
+    right: -2,
+    backgroundColor: colors.black,
+    borderRadius: 8,
+    width: 18,
+    height: 18,
+    justifyContent: "center",
+    alignItems: "center",
+    borderWidth: 1.5,
+    borderColor: colors.white,
+  },
+  storyName: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 12,
+    color: colors.white,
+    marginTop: 4,
+    textAlign: "center",
+    textTransform: "uppercase",
+  },
+  noPlayersStory: {
+    justifyContent: "center",
+    height: 64,
+    paddingRight: spacing.xl,
+  },
+  noPlayersStoryText: {
+    fontFamily: "Anton_400Regular",
+    color: colors.white + "50",
+    fontSize: 14,
   },
   card: {
     borderRadius: layout.borderRadius.xl,
@@ -373,31 +1253,30 @@ const styles = StyleSheet.create({
   },
   cardTag: {
     backgroundColor: colors.green,
-    fontFamily: 'Anton_400Regular',
+    fontFamily: "Anton_400Regular",
     fontSize: 14,
     paddingHorizontal: spacing.sm,
     paddingVertical: spacing.xs,
     borderRadius: layout.borderRadius.pill,
     borderWidth: layout.cardBorderWidth,
     borderColor: colors.black,
-    alignSelf: 'flex-start',
+    alignSelf: "flex-start",
     marginBottom: spacing.sm,
-    overflow: 'hidden',
+    overflow: "hidden",
   },
   cardTitle: {
-    fontFamily: 'Anton_400Regular',
+    fontFamily: "Anton_400Regular",
     fontSize: 36,
     color: colors.black,
     marginBottom: spacing.xs,
   },
   cardSubtitle: {
-    fontFamily: 'Anton_400Regular',
+    fontFamily: "Anton_400Regular",
     fontSize: 16,
     color: colors.black,
   },
   backButton: {
-    marginBottom: spacing.lg,
-    alignSelf: 'flex-start',
+    alignSelf: "flex-start",
     paddingVertical: spacing.xs,
     paddingHorizontal: spacing.sm,
     backgroundColor: colors.white,
@@ -406,23 +1285,39 @@ const styles = StyleSheet.create({
     borderRadius: layout.borderRadius.pill,
   },
   backButtonText: {
-    fontFamily: 'Anton_400Regular',
+    fontFamily: "Anton_400Regular",
     fontSize: 16,
     color: colors.black,
   },
-  sectionContainer: {
-    borderRadius: layout.borderRadius.xl,
-    padding: spacing.md,
+  dividerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginVertical: spacing.sm,
+  },
+  dividerLine: {
+    flex: 1,
+    height: 2,
+    backgroundColor: colors.black + "20",
+  },
+  dividerText: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 14,
+    color: colors.black + "50",
+    marginHorizontal: spacing.sm,
+  },
+  joinInput: {
+    backgroundColor: colors.white,
+    color: colors.black,
     borderWidth: layout.cardBorderWidth,
     borderColor: colors.black,
+    borderRadius: layout.borderRadius.md,
+    fontSize: 20,
+    fontFamily: "Anton_400Regular",
+    paddingVertical: spacing.md,
+    textAlign: "center",
+    marginVertical: spacing.xs,
+    textTransform: "uppercase",
   },
-  sectionTitle: {
-    fontFamily: 'Anton_400Regular',
-    fontSize: 24,
-    color: colors.black,
-    marginBottom: spacing.sm,
-  },
-  
   // Scanner styles
   scannerContainer: { flex: 1, backgroundColor: colors.black },
   scannerOverlay: { ...StyleSheet.absoluteFillObject, justifyContent: "center", alignItems: "center" },
@@ -431,10 +1326,287 @@ const styles = StyleSheet.create({
   overlaySide: { flex: 1, backgroundColor: "rgba(10, 10, 10, 0.8)" },
   viewfinder: { width: VIEWFINDER_SIZE, height: VIEWFINDER_SIZE, position: "relative" },
   overlayBottom: { flex: 1, width: "100%", backgroundColor: "rgba(10, 10, 10, 0.8)", alignItems: "center", paddingTop: spacing.xl },
-  scannerTitle: { fontFamily: 'Anton_400Regular', color: colors.white, fontSize: 32, textAlign: "center" },
+  scannerTitle: { fontFamily: "Anton_400Regular", color: colors.white, fontSize: 32, textAlign: "center" },
   corner: { position: "absolute", width: 32, height: 32, borderColor: colors.green },
   cornerTL: { top: 0, left: 0, borderTopWidth: 6, borderLeftWidth: 6, borderTopLeftRadius: 16 },
   cornerTR: { top: 0, right: 0, borderTopWidth: 6, borderRightWidth: 6, borderTopRightRadius: 16 },
   cornerBL: { bottom: 0, left: 0, borderBottomWidth: 6, borderLeftWidth: 6, borderBottomLeftRadius: 16 },
   cornerBR: { bottom: 0, right: 0, borderBottomWidth: 6, borderRightWidth: 6, borderBottomRightRadius: 16 },
+  
+  // Friends List Styles
+  sectionHeader: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 16,
+    color: colors.white + "80",
+    marginBottom: spacing.xs,
+    letterSpacing: 1.5,
+  },
+  friendCard: {
+    borderRadius: layout.borderRadius.md,
+    padding: spacing.md,
+    flexDirection: "row",
+    alignItems: "center",
+    borderWidth: layout.cardBorderWidth,
+    borderColor: colors.black,
+    gap: 12,
+    marginBottom: spacing.xs,
+  },
+  friendAvatar: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: colors.green,
+    borderWidth: 2,
+    borderColor: colors.black,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  friendAvatarText: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 24,
+    color: colors.black,
+  },
+  friendName: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 20,
+    color: colors.black,
+  },
+  friendStatusText: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 12,
+    color: colors.black + "80",
+  },
+  friendCardBtnAccept: {
+    backgroundColor: colors.green,
+    padding: spacing.sm,
+    borderRadius: layout.borderRadius.pill,
+    borderWidth: 2,
+    borderColor: colors.black,
+  },
+  friendCardBtnDecline: {
+    backgroundColor: colors.wrong,
+    padding: spacing.sm,
+    borderRadius: layout.borderRadius.pill,
+    borderWidth: 2,
+    borderColor: colors.black,
+  },
+  friendCardBtnChallenge: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+    borderRadius: layout.borderRadius.pill,
+    borderWidth: 2,
+    borderColor: colors.black,
+  },
+  friendChallengeBtnText: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 14,
+    color: colors.black,
+  },
+  emptyFriendsCard: {
+    backgroundColor: colors.black,
+    borderWidth: layout.cardBorderWidth,
+    borderColor: colors.white + "20",
+    borderRadius: layout.borderRadius.xl,
+    padding: spacing.xl,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  emptyFriendsText: {
+    fontFamily: "Anton_400Regular",
+    color: colors.white,
+    fontSize: 20,
+    marginBottom: spacing.xs,
+  },
+  emptyFriendsSubtext: {
+    fontFamily: "Anton_400Regular",
+    color: colors.white + "50",
+    fontSize: 14,
+    textAlign: "center",
+  },
+
+  // Matchmaking Overlay
+  matchmakingOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: "rgba(10, 10, 10, 0.95)",
+    zIndex: 1000,
+    justifyContent: "center",
+    alignItems: "center",
+    padding: spacing.xl,
+  },
+  matchmakingRing: {
+    width: 140,
+    height: 140,
+    borderRadius: 70,
+    borderWidth: 6,
+    borderColor: colors.orange,
+    justifyContent: "center",
+    alignItems: "center",
+    marginBottom: spacing.xl,
+  },
+  matchmakingTitle: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 36,
+    color: colors.orange,
+    textAlign: "center",
+  },
+  matchmakingSub: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 14,
+    color: colors.white + "60",
+    textAlign: "center",
+    marginTop: spacing.xs,
+  },
+
+  // Incoming Challenge Modal
+  challengeModalContainer: {
+    flex: 1,
+    backgroundColor: "rgba(10, 10, 10, 0.85)",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: spacing.xl,
+  },
+  challengeCard: {
+    backgroundColor: colors.white,
+    borderWidth: layout.cardBorderWidth,
+    borderColor: colors.black,
+    borderRadius: layout.borderRadius.xl,
+    padding: spacing.xl,
+    width: "100%",
+    maxWidth: 360,
+    alignItems: "center",
+  },
+  challengeIcon: {
+    fontSize: 64,
+    marginBottom: spacing.sm,
+  },
+  challengeTitle: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 32,
+    color: colors.black,
+    textAlign: "center",
+    marginBottom: spacing.xs,
+  },
+  challengeMsg: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 16,
+    color: colors.black + "80",
+    textAlign: "center",
+    lineHeight: 20,
+    marginBottom: spacing.lg,
+  },
+
+  // Player Detail Card Modal
+  userModalContainer: {
+    flex: 1,
+    backgroundColor: "rgba(10, 10, 10, 0.7)",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: spacing.xl,
+  },
+  userModalCard: {
+    backgroundColor: colors.white,
+    borderWidth: layout.cardBorderWidth,
+    borderColor: colors.black,
+    borderRadius: layout.borderRadius.xl,
+    padding: spacing.xl,
+    width: "100%",
+    maxWidth: 340,
+    alignItems: "center",
+  },
+  userModalAvatar: {
+    width: 96,
+    height: 96,
+    borderRadius: 48,
+    borderWidth: layout.cardBorderWidth,
+    borderColor: colors.black,
+    justifyContent: "center",
+    alignItems: "center",
+    marginBottom: spacing.sm,
+  },
+  userModalAvatarText: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 48,
+    color: colors.black,
+  },
+  userModalName: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 28,
+    color: colors.black,
+    marginBottom: spacing.xs,
+  },
+  userStatusTag: {
+    borderWidth: 2,
+    borderRadius: layout.borderRadius.pill,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 2,
+    marginBottom: spacing.md,
+  },
+  userStatusText: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 12,
+  },
+  statsCard: {
+    flexDirection: "row",
+    backgroundColor: colors.offwhite,
+    borderWidth: 2,
+    borderColor: colors.black,
+    borderRadius: layout.borderRadius.md,
+    paddingVertical: spacing.md,
+    width: "100%",
+    marginBottom: spacing.md,
+  },
+  statsCol: {
+    flex: 1,
+    alignItems: "center",
+  },
+  statsNum: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 32,
+    color: colors.black,
+  },
+  statsLbl: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 12,
+    color: colors.black + "60",
+  },
+  statsDivider: {
+    width: 2,
+    backgroundColor: colors.black + "20",
+  },
+  friendsBadge: {
+    position: "absolute",
+    top: -8,
+    right: -8,
+    backgroundColor: colors.wrong,
+    borderRadius: 10,
+    minWidth: 20,
+    height: 20,
+    justifyContent: "center",
+    alignItems: "center",
+    paddingHorizontal: 5,
+    borderWidth: 1.5,
+    borderColor: colors.black,
+    zIndex: 10,
+  },
+  friendsCardBadge: {
+    position: "absolute",
+    top: -6,
+    right: -6,
+    backgroundColor: colors.wrong,
+    borderRadius: 10,
+    minWidth: 20,
+    height: 20,
+    justifyContent: "center",
+    alignItems: "center",
+    paddingHorizontal: 5,
+    borderWidth: 1.5,
+    borderColor: colors.black,
+    zIndex: 10,
+  },
+  friendsBadgeText: {
+    color: colors.white,
+    fontFamily: "Anton_400Regular",
+    fontSize: 10,
+    lineHeight: 12,
+  },
 });

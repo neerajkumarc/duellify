@@ -49,11 +49,24 @@ interface CTAButtonProps {
   disabled?: boolean;
 }
 
+const splitEmoji = (label: string) => {
+  const match = label.match(/^([^\w\s\d,.:;?!'"]+)\s+(.*)$/);
+  if (match) {
+    return { emoji: match[1], text: match[2] };
+  }
+  return { emoji: null, text: label };
+};
+
 export function CTAButton({ label, variant = 'filled', color = 'green', onPress, disabled }: CTAButtonProps) {
   const containerStyle = variant === 'filled' 
     ? [styles.ctaFilled, { backgroundColor: colors[color] }]
     : [styles.ctaOutline, { borderColor: colors[color] }];
     
+  const { emoji, text } = splitEmoji(label);
+  const textColor = variant === 'outline'
+    ? colors[color]
+    : (color === 'black' || color === 'wrong' || color === 'orange' ? colors.white : colors.black);
+
   return (
     <TouchableOpacity 
       activeOpacity={0.7} 
@@ -64,7 +77,16 @@ export function CTAButton({ label, variant = 'filled', color = 'green', onPress,
         disabled && { opacity: 0.5 }
       ]}
     >
-      <Text style={[styles.ctaText, variant === 'outline' && { color: colors[color] }]}>{label}</Text>
+      <View style={styles.ctaContent}>
+        {emoji && (
+          <Text style={[styles.ctaEmojiText, { color: textColor }]}>
+            {emoji}
+          </Text>
+        )}
+        <Text style={[styles.ctaText, { color: textColor }]}>
+          {text}
+        </Text>
+      </View>
     </TouchableOpacity>
   );
 }
@@ -111,5 +133,14 @@ const styles = StyleSheet.create({
     fontSize: 20,
     textTransform: 'uppercase',
     color: colors.black,
+  },
+  ctaContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  ctaEmojiText: {
+    fontSize: 20,
   }
 });

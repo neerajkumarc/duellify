@@ -1,4 +1,4 @@
-import { useEffect, useCallback, useState } from "react";
+import { useEffect, useCallback, useState, useRef } from "react";
 import {
     View,
     Text,
@@ -37,14 +37,25 @@ export default function LobbyScreen() {
     const router = useRouter();
     const [copied, setCopied] = useState(false);
     const [userName, setUserName] = useState<string | null>(null);
+    const [profileId, setProfileId] = useState<string | null>(null);
     const [isLoading, setIsLoading] = useState(true);
 
     useEffect(() => {
         const checkName = async () => {
             try {
                 const storedName = await AsyncStorage.getItem("userName");
-                if (storedName) {
+                const storedProfileId = await AsyncStorage.getItem("profileId");
+                
+                if (storedName && storedProfileId) {
                     setUserName(storedName);
+                    setProfileId(storedProfileId);
+                    // Update status in database to in-lobby
+                    db.transact([
+                        db.tx.profiles[storedProfileId].update({
+                            status: "in-lobby",
+                            lastActiveAt: Date.now()
+                        })
+                    ]);
                 } else {
                     router.replace({
                         pathname: "/",
@@ -63,6 +74,20 @@ export default function LobbyScreen() {
         checkName();
     }, [roomId, router]);
 
+    // Update profile status back to idle on unmount
+    useEffect(() => {
+        return () => {
+            if (profileId) {
+                db.transact([
+                    db.tx.profiles[profileId].update({
+                        status: "idle",
+                        lastActiveAt: Date.now()
+                    })
+                ]);
+            }
+        };
+    }, [profileId]);
+
     const room = db.room("duel", roomId!);
 
     const { user: myPresence, peers, publishPresence } = db.rooms.usePresence(
@@ -78,11 +103,14 @@ export default function LobbyScreen() {
         }
     );
 
+    const hasPublishedPresence = useRef(false);
+
     useEffect(() => {
-        if (userName && myPresence?.name !== userName) {
+        if (userName && !hasPublishedPresence.current) {
             publishPresence({ name: userName });
+            hasPublishedPresence.current = true;
         }
-    }, [userName, myPresence?.name, publishPresence]);
+    }, [userName, publishPresence]);
 
     const publishStartGame = db.rooms.usePublishTopic(room, "startGame");
 
@@ -137,14 +165,15 @@ export default function LobbyScreen() {
         });
     }, [publishStartGame, roomId, userName, router]);
 
-    // Handle autostart for quick match bot-like experience
+    // Handle autostart for quick match matchmaking
     useEffect(() => {
-        if (autoStart === "true" && isHost === "true") {
-            setTimeout(() => {
+        if (autoStart === "true" && isHost === "true" && opponentName) {
+            const timer = setTimeout(() => {
                 handleStartGame();
-            }, 2000);
+            }, 1500);
+            return () => clearTimeout(timer);
         }
-    }, [autoStart, isHost, handleStartGame]);
+    }, [autoStart, isHost, opponentName, handleStartGame]);
 
     const origin = Platform.OS === "web" && typeof window !== "undefined" ? window.location.origin : "";
     const shareUrl = Platform.OS === "web"
