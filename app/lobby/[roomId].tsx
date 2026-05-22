@@ -29,10 +29,11 @@ import { colors, layout, spacing } from "../../constants/theme";
 import { CTAButton } from "../../components/Button";
 
 export default function LobbyScreen() {
-    const { roomId, isHost, autoStart } = useLocalSearchParams<{
+    const { roomId, isHost, autoStart, gameType } = useLocalSearchParams<{
         roomId: string;
         isHost: string;
         autoStart?: string;
+        gameType?: string;
     }>();
     const router = useRouter();
     const [copied, setCopied] = useState(false);
@@ -107,10 +108,14 @@ export default function LobbyScreen() {
 
     useEffect(() => {
         if (userName && !hasPublishedPresence.current) {
-            publishPresence({ name: userName });
+            publishPresence({
+                name: userName,
+                isHost: isHost === "true",
+                gameType: isHost === "true" ? (gameType || "math") : undefined
+            });
             hasPublishedPresence.current = true;
         }
-    }, [userName, publishPresence]);
+    }, [userName, publishPresence, isHost, gameType]);
 
     const publishStartGame = db.rooms.usePublishTopic(room, "startGame");
 
@@ -122,6 +127,7 @@ export default function LobbyScreen() {
                 roomId: roomId!,
                 name: userName,
                 startedAt: String(data.startedAt),
+                gameType: data.gameType || activeGameType,
             },
         });
     });
@@ -129,6 +135,10 @@ export default function LobbyScreen() {
     const peerList = Object.entries(peers);
     const opponentEntry = peerList[0];
     const opponentName = opponentEntry ? opponentEntry[1].name : null;
+
+    // Find host's gameType from peers if we are guest, otherwise use our local gameType
+    const hostPeer = peerList.find(([_, peer]) => peer.isHost && peer.gameType);
+    const activeGameType = isHost === "true" ? (gameType || "math") : (hostPeer?.[1]?.gameType || "math");
 
     // Pulse animation for waiting
     const pulseScale = useSharedValue(1);
@@ -154,16 +164,17 @@ export default function LobbyScreen() {
         if (!userName) return;
         // 3 second countdown
         const startedAt = Date.now() + 3000;
-        publishStartGame({ startedAt });
+        publishStartGame({ startedAt, gameType: activeGameType });
         router.replace({
             pathname: "/duel/[roomId]",
             params: {
                 roomId: roomId!,
                 name: userName,
                 startedAt: String(startedAt),
+                gameType: activeGameType,
             },
         });
-    }, [publishStartGame, roomId, userName, router]);
+    }, [publishStartGame, roomId, userName, router, activeGameType]);
 
     // Handle autostart for quick match matchmaking
     useEffect(() => {
@@ -177,8 +188,8 @@ export default function LobbyScreen() {
 
     const origin = Platform.OS === "web" && typeof window !== "undefined" ? window.location.origin : "";
     const shareUrl = Platform.OS === "web"
-        ? `${origin}/lobby/${roomId}`
-        : Linking.createURL(`/lobby/${roomId}`);
+        ? `${origin}/lobby/${roomId}?gameType=${activeGameType}`
+        : Linking.createURL(`/lobby/${roomId}`, { queryParams: { gameType: activeGameType } });
 
     const handleCopy = async () => {
         await Clipboard.setStringAsync(shareUrl);
@@ -189,8 +200,8 @@ export default function LobbyScreen() {
     const handleShare = async () => {
         try {
             await Share.share({
-                title: "Math Duel",
-                message: `Join my Math Duel! Room code: ${roomId}\nOr tap this link to join: ${shareUrl}`,
+                title: activeGameType === "tug" ? "Tug of War Duel" : "Math Duel",
+                message: `Join my ${activeGameType === "tug" ? "Tug of War" : "Math"} Duel! Room code: ${roomId}\nOr tap this link to join: ${shareUrl}`,
                 url: shareUrl,
             });
         } catch { }
@@ -229,7 +240,7 @@ export default function LobbyScreen() {
                 </TouchableOpacity>
                 <Animated.View entering={FadeInDown.delay(100).duration(400)} style={{ flex: 1, alignItems: "center", marginLeft: -48 }}>
                     <Text style={styles.headerTitle}>
-                        LOBBY
+                        {activeGameType === "tug" ? "TUG OF WAR LOBBY" : "MATH DUEL LOBBY"}
                     </Text>
                 </Animated.View>
             </View>

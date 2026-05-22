@@ -32,11 +32,13 @@ const _schema = i.schema({
       status: i.string().indexed(), // "pending" | "accepted" | "declined"
       roomId: i.string(),
       createdAt: i.number().indexed(),
+      gameType: i.string().optional(),
     }),
     matchmakingPool: i.entity({
       createdAt: i.number().indexed(),
       roomId: i.string(),
       status: i.string().indexed(), // "waiting" | "matched"
+      gameType: i.string().optional(),
     }),
   },
   rooms: {
@@ -48,11 +50,15 @@ const _schema = i.schema({
         currentAnswer: i.any(),
         questionsAnswered: i.number(),
         rematchRequested: i.any(),
+        pullCount: i.number().optional(),
+        isHost: i.any(),
+        gameType: i.string().optional(),
       }),
       topics: {
         startGame: i.entity({
           startedAt: i.number(),
           rematchCount: i.number().optional(),
+          gameType: i.string().optional(),
         }),
         gameEvent: i.entity({
           type: i.string(),

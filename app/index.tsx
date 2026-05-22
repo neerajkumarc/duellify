@@ -46,6 +46,7 @@ export default function HomeScreen() {
   const [showScanner, setShowScanner] = useState(false);
   const [scanned, setScanned] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
+  const [selectedGame, setSelectedGame] = useState<"math" | "tug">("math");
 
   // Social & Matchmaking States
   const [selectedUser, setSelectedUser] = useState<any | null>(null);
@@ -310,10 +311,10 @@ export default function HomeScreen() {
 
       router.push({
         pathname: "/lobby/[roomId]",
-        params: { roomId, isHost: "true", autoStart: "true" },
+        params: { roomId, isHost: "true", autoStart: "true", gameType: selectedGame },
       });
     }
-  }, [myPool, myPoolRoomId, router]);
+  }, [myPool, myPoolRoomId, router, selectedGame]);
 
   // Profile Save (editing assigned username)
   const handleSaveName = async () => {
@@ -337,7 +338,7 @@ export default function HomeScreen() {
     const roomId = id().slice(0, 8);
     router.push({
       pathname: "/lobby/[roomId]",
-      params: { roomId, isHost: "true" },
+      params: { roomId, isHost: "true", gameType: selectedGame },
     });
   };
 
@@ -380,7 +381,7 @@ export default function HomeScreen() {
       const pools = allPoolsData?.matchmakingPool || [];
 
       const activePools = pools.filter(
-        (p: any) => p.host?.id !== profileId && p.createdAt > Date.now() - 25000
+        (p: any) => p.host?.id !== profileId && p.createdAt > Date.now() - 25000 && p.gameType === selectedGame
       );
 
       if (activePools.length > 0) {
@@ -395,7 +396,7 @@ export default function HomeScreen() {
         setIsSearchingMatch(false);
         router.push({
           pathname: "/lobby/[roomId]",
-          params: { roomId: matchPool.roomId, isHost: "false", autoStart: "true" },
+          params: { roomId: matchPool.roomId, isHost: "false", autoStart: "true", gameType: selectedGame },
         });
       } else {
         // Create matching pool and wait
@@ -407,6 +408,7 @@ export default function HomeScreen() {
             status: "waiting",
             roomId: newRoomId,
             createdAt: Date.now(),
+            gameType: selectedGame,
           })
           .link({ host: profileId }),
         ]);
@@ -482,6 +484,7 @@ export default function HomeScreen() {
           status: "pending",
           roomId: challengeRoomId,
           createdAt: Date.now(),
+          gameType: selectedGame,
         })
         .link({ challenger: profileId })
         .link({ challenged: targetUser.id }),
@@ -499,7 +502,7 @@ export default function HomeScreen() {
 
     router.push({
       pathname: "/lobby/[roomId]",
-      params: { roomId: incomingChallenge.roomId, isHost: "false" },
+      params: { roomId: incomingChallenge.roomId, isHost: "false", gameType: incomingChallenge.gameType || "math" },
     });
   };
 
@@ -704,7 +707,10 @@ export default function HomeScreen() {
             {/* Math Duel Card */}
             <Animated.View entering={FadeInDown.delay(150).springify()}>
               <TouchableOpacity
-                onPress={() => setScreenState("duel-options")}
+                onPress={() => {
+                  setSelectedGame("math");
+                  setScreenState("duel-options");
+                }}
                 activeOpacity={0.8}
                 style={[styles.card, { backgroundColor: colors.white, marginBottom: 0 }]}
               >
@@ -715,6 +721,27 @@ export default function HomeScreen() {
                     <Text style={styles.cardSubtitle}>OUTSMART RIVALS IN CALCULATION</Text>
                   </View>
                   <Text style={{ fontSize: 48 }}>🧮</Text>
+                </View>
+              </TouchableOpacity>
+            </Animated.View>
+
+            {/* Tug Of War Card */}
+            <Animated.View entering={FadeInDown.delay(175).springify()}>
+              <TouchableOpacity
+                onPress={() => {
+                  setSelectedGame("tug");
+                  setScreenState("duel-options");
+                }}
+                activeOpacity={0.8}
+                style={[styles.card, { backgroundColor: colors.white, marginBottom: 0 }]}
+              >
+                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginBottom: spacing.md }}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.cardTag, { backgroundColor: colors.orange }]}>RAPID FIRE</Text>
+                    <Text style={styles.cardTitle}>TUG OF WAR</Text>
+                    <Text style={styles.cardSubtitle}>PULL THE ROPE BY ANSWERING FAST</Text>
+                  </View>
+                  <Text style={{ fontSize: 48 }}>🪢</Text>
                 </View>
               </TouchableOpacity>
             </Animated.View>
@@ -752,10 +779,10 @@ export default function HomeScreen() {
 
             <Animated.View entering={FadeIn.springify()} style={{ marginBottom: spacing.md }}>
               <Text style={[styles.title, { color: colors.white, fontSize: 36, lineHeight: 36 }]}>
-                PLAY MATH
+                {selectedGame === "tug" ? "PLAY TUG" : "PLAY MATH"}
               </Text>
-              <Text style={[styles.title, { color: colors.purple, fontSize: 48, lineHeight: 48 }]}>
-                DUEL ⚔️
+              <Text style={[styles.title, { color: selectedGame === "tug" ? colors.orange : colors.purple, fontSize: 48, lineHeight: 48 }]}>
+                {selectedGame === "tug" ? "OF WAR 🪢" : "DUEL ⚔️"}
               </Text>
             </Animated.View>
 
@@ -1120,7 +1147,7 @@ export default function HomeScreen() {
                 <Text style={{ color: colors.green }}>
                   {incomingChallenge.challenger.name}
                 </Text>{" "}
-                HAS CHALLENGED YOU TO A FAST-PACED MATH DUEL!
+                HAS CHALLENGED YOU TO A FAST-PACED {incomingChallenge.gameType === "tug" ? "TUG OF WAR" : "MATH"} DUEL!
               </Text>
               <View style={{ width: "100%", gap: spacing.sm, marginTop: spacing.md }}>
                 <CTAButton label="⚔️ ACCEPT DUEL" color="green" onPress={handleAcceptChallenge} />

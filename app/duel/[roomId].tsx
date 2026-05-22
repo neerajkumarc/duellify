@@ -23,10 +23,11 @@ const DUEL_DURATION = 60; // seconds
 type GamePhase = "countdown" | "playing" | "finished";
 
 export default function DuelScreen() {
-    const { roomId, name, startedAt } = useLocalSearchParams<{
+    const { roomId, name, startedAt, gameType } = useLocalSearchParams<{
         roomId: string;
         name: string;
         startedAt: string;
+        gameType?: string;
     }>();
     const router = useRouter();
 
@@ -48,6 +49,7 @@ export default function DuelScreen() {
     const [questionIndex, setQuestionIndex] = useState(0);
     const [score, setScore] = useState(0);
     const [questionsAnswered, setQuestionsAnswered] = useState(0);
+    const [pullCount, setPullCount] = useState(0);
     const [streak, setStreak] = useState(0);
     const [feedbackColor, setFeedbackColor] = useState<"correct" | "wrong" | null>(null);
     const [selectedOption, setSelectedOption] = useState<number | null>(null);
@@ -103,6 +105,7 @@ export default function DuelScreen() {
             currentAnswer: null,
             questionsAnswered: 0,
             rematchRequested: false,
+            pullCount: 0,
         },
     });
 
@@ -111,6 +114,7 @@ export default function DuelScreen() {
 
     const [lastOpponentName, setLastOpponentName] = useState<string | null>(null);
     const [lastOpponentScore, setLastOpponentScore] = useState<number | null>(null);
+    const [lastOpponentPullCount, setLastOpponentPullCount] = useState<number | null>(null);
 
     // Sync last known opponent details
     useEffect(() => {
@@ -121,8 +125,15 @@ export default function DuelScreen() {
             if (typeof opponent.score === "number") {
                 setLastOpponentScore(opponent.score);
             }
+            if (typeof opponent.pullCount === "number") {
+                setLastOpponentPullCount(opponent.pullCount);
+            }
         }
     }, [opponent]);
+
+    const opponentPullCount = opponent?.pullCount ?? lastOpponentPullCount ?? 0;
+    const netRopePosition = pullCount - opponentPullCount;
+    const TUG_WIN_THRESHOLD = 5;
 
     // Publish start game trigger for rematch
     const publishStartGame = db.rooms.usePublishTopic(room, "startGame");
@@ -130,7 +141,7 @@ export default function DuelScreen() {
     // Helper to reset and start a new game (rematch)
     const handleStartNewGame = useCallback((data: { startedAt: number; rematchCount: number }) => {
         // Reset rematch requested presence
-        publishPresence({ rematchRequested: false, score: 0, questionsAnswered: 0 });
+        publishPresence({ rematchRequested: false, score: 0, questionsAnswered: 0, pullCount: 0 });
 
         // Increment rematch count
         const newRematchCount = data.rematchCount || 1;
@@ -142,6 +153,7 @@ export default function DuelScreen() {
         setQuestionIndex(0);
         setScore(0);
         setQuestionsAnswered(0);
+        setPullCount(0);
         setStreak(0);
         setFeedbackColor(null);
         setSelectedOption(null);
@@ -213,21 +225,59 @@ export default function DuelScreen() {
         return () => clearInterval(interval);
     }, [phase, startTimeState]);
 
+    // Shared value for visual rope position
+    const ropePositionShared = useSharedValue(0);
+
+    useEffect(() => {
+        if (gameType === "tug") {
+            ropePositionShared.value = withTiming(netRopePosition, { duration: 400 });
+        }
+    }, [netRopePosition, gameType]);
+
+    const animatedRopeStyle = useAnimatedStyle(() => {
+        const leftOffset = 50 - (ropePositionShared.value / 5) * 35;
+        return {
+            left: `${leftOffset}%`,
+        };
+    });
+
+    // Tug of War win condition monitor
+    useEffect(() => {
+        if (gameType === "tug" && phase === "playing") {
+            if (netRopePosition >= TUG_WIN_THRESHOLD) {
+                setPhase("finished");
+                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+            } else if (netRopePosition <= -TUG_WIN_THRESHOLD) {
+                setPhase("finished");
+                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+            }
+        }
+    }, [netRopePosition, phase, gameType]);
+
     // Sync score and questions answered to presence
     useEffect(() => {
         if (phase === "playing" || phase === "finished") {
-            publishPresence({ score, questionsAnswered });
+            publishPresence({ score, questionsAnswered, pullCount });
         }
-    }, [score, questionsAnswered, phase]);
+    }, [score, questionsAnswered, pullCount, phase]);
 
     // 3. Stats Recording on Match Completion
     useEffect(() => {
         if (phase === "finished" && profileId && !statsRecorded && !statsRecordedRef.current && myProfile) {
             setStatsRecorded(true);
             statsRecordedRef.current = true;
-            const opponentScore = opponent?.score ?? 0;
-            const won = score > opponentScore;
-            const tied = score === opponentScore;
+
+            let won = false;
+            let tied = false;
+
+            if (gameType === "tug") {
+                won = netRopePosition >= TUG_WIN_THRESHOLD;
+                tied = false;
+            } else {
+                const opponentScore = opponent?.score ?? 0;
+                won = score > opponentScore;
+                tied = score === opponentScore;
+            }
 
             if (!tied) {
                 if (won) {
@@ -247,7 +297,7 @@ export default function DuelScreen() {
                 }
             }
         }
-    }, [phase, profileId, statsRecorded, myProfile, score, opponent?.score]);
+    }, [phase, profileId, statsRecorded, myProfile, score, opponent?.score, gameType, netRopePosition]);
 
     const handleAnswer = useCallback(
         (selectedAnswer: number) => {
@@ -265,6 +315,9 @@ export default function DuelScreen() {
                 setScore((s) => s + points);
                 setStreak((s) => s + 1);
                 setFeedbackColor("correct");
+                if (gameType === "tug") {
+                    setPullCount((p) => p + 1);
+                }
 
                 // Haptic
                 Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -279,6 +332,9 @@ export default function DuelScreen() {
                 setScore((s) => Math.max(0, s - 3));
                 setStreak(0);
                 setFeedbackColor("wrong");
+                if (gameType === "tug") {
+                    setPullCount((p) => Math.max(-15, p - 1));
+                }
 
                 Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
             }
@@ -380,10 +436,19 @@ export default function DuelScreen() {
 
     // ── FINISHED SCREEN ──
     if (phase === "finished") {
-        const opponentScore = lastOpponentScore ?? opponent?.score ?? 0;
-        const won = score > opponentScore;
-        const tied = score === opponentScore;
+        let won = false;
+        let tied = false;
 
+        if (gameType === "tug") {
+            won = netRopePosition >= TUG_WIN_THRESHOLD;
+            tied = false;
+        } else {
+            const opponentScore = lastOpponentScore ?? opponent?.score ?? 0;
+            won = score > opponentScore;
+            tied = score === opponentScore;
+        }
+
+        const opponentScore = lastOpponentScore ?? opponent?.score ?? 0;
         const statusEmoji = tied ? "🤝" : won ? "🏆" : "💥";
         const statusTitle = tied ? "IT'S A TIE!" : won ? "YOU WON!" : "NICE TRY!";
         const statusColor = tied ? colors.purple : won ? colors.green : colors.orange;
@@ -469,7 +534,13 @@ export default function DuelScreen() {
                                 <Text style={{ color: colors.black, fontSize: 22, fontFamily: "Anton_400Regular" }} numberOfLines={1} ellipsizeMode="tail">{name}</Text>
                             </View>
                         </View>
-                        <Text style={{ color: colors.black, fontSize: 44, fontFamily: "Anton_400Regular", flexShrink: 0 }}>{score}</Text>
+                        {gameType === "tug" ? (
+                            won ? <Text style={{ fontSize: 36 }}>👑</Text> : null
+                        ) : (
+                            <Text style={{ color: colors.black, fontSize: 44, fontFamily: "Anton_400Regular", flexShrink: 0 }}>
+                                {score}
+                            </Text>
+                        )}
                     </View>
 
                     {/* Opponent Score */}
@@ -499,7 +570,13 @@ export default function DuelScreen() {
                                 <Text style={{ color: colors.black, fontSize: 22, fontFamily: "Anton_400Regular" }} numberOfLines={1} ellipsizeMode="tail">{lastOpponentName || opponent?.name || "OPPONENT"}</Text>
                             </View>
                         </View>
-                        <Text style={{ color: colors.black, fontSize: 44, fontFamily: "Anton_400Regular", flexShrink: 0 }}>{opponentScore}</Text>
+                        {gameType === "tug" ? (
+                            (!won && !tied) ? <Text style={{ fontSize: 36 }}>👑</Text> : null
+                        ) : (
+                            <Text style={{ color: colors.black, fontSize: 44, fontFamily: "Anton_400Regular", flexShrink: 0 }}>
+                                {opponentScore}
+                            </Text>
+                        )}
                     </View>
                 </Animated.View>
 
@@ -617,22 +694,56 @@ export default function DuelScreen() {
                 <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: spacing.md }}>
                     <Animated.View style={[scoreStyle, { flex: 1 }]}>
                         <Text style={{ fontFamily: "Anton_400Regular", fontSize: 20, color: colors.black }} numberOfLines={1} ellipsizeMode="tail">
-                            {(name || "YOU").toUpperCase()}: {score}
+                            {(name || "YOU").toUpperCase()}: {gameType === "tug" ? `${pullCount} PULLS` : score}
                         </Text>
                     </Animated.View>
                     
                     <View style={{ flex: 1, alignItems: "center" }}>
                         <Text style={{ fontFamily: "Anton_400Regular", fontSize: 28, color: timeLeft <= 5 ? colors.wrong : colors.black }}>
-                            {timeLeft}
+                            {gameType === "tug" ? "🪢 TUG" : timeLeft}
                         </Text>
                     </View>
                     
                     <View style={{ flex: 1, alignItems: "flex-end" }}>
                         <Text style={{ fontFamily: "Anton_400Regular", fontSize: 20, color: colors.black }} numberOfLines={1} ellipsizeMode="tail">
-                            {(opponent?.name || "OPPONENT").toUpperCase()}: {opponent?.score ?? 0}
+                            {(opponent?.name || "OPPONENT").toUpperCase()}: {gameType === "tug" ? `${opponentPullCount} PULLS` : (opponent?.score ?? 0)}
                         </Text>
                     </View>
                 </View>
+
+                {/* Tug of War Visual Rope Component */}
+                {gameType === "tug" && (
+                    <View style={styles.ropeTrack}>
+                        {/* Win line Left (You) */}
+                        <View style={[styles.winLine, { left: "15%", borderColor: colors.green }]} />
+                        
+                        {/* Win line Right (Opponent) */}
+                        <View style={[styles.winLine, { right: "15%", borderColor: colors.purple }]} />
+
+                        {/* Middle Line */}
+                        <View style={[styles.middleLine]} />
+                        
+                        {/* The Rope */}
+                        <View style={styles.ropeLine} />
+
+                        {/* Red Scarf (Ribbon) - animated dynamically */}
+                        <Animated.View style={[styles.scarfContainer, animatedRopeStyle]}>
+                            <View style={styles.redScarf} />
+                            <View style={styles.scarfGlow} />
+                        </Animated.View>
+
+                        {/* Status Label */}
+                        <View style={styles.tugStatusContainer}>
+                            <Text style={styles.tugStatusText}>
+                                {netRopePosition > 0 
+                                    ? `💥 PULLING TOWARDS YOU (+${netRopePosition})` 
+                                    : netRopePosition < 0 
+                                    ? `⚠️ PULLING TOWARDS OPPONENT (${netRopePosition})` 
+                                    : "🤝 ROPE IS IN THE MIDDLE"}
+                            </Text>
+                        </View>
+                    </View>
+                )}
 
                 {/* Question Card (Centered & Big Font) */}
                 <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
@@ -761,6 +872,88 @@ const styles = StyleSheet.create({
         fontFamily: "Anton_400Regular",
         fontSize: 20,
         color: colors.white,
+        textTransform: "uppercase",
+    },
+    ropeTrack: {
+        width: "100%",
+        height: 70,
+        backgroundColor: colors.white,
+        borderWidth: layout.cardBorderWidth,
+        borderColor: colors.black,
+        borderRadius: layout.borderRadius.xl,
+        justifyContent: "center",
+        position: "relative",
+        overflow: "hidden",
+        marginTop: spacing.sm,
+        marginBottom: spacing.sm,
+        shadowColor: colors.black,
+        shadowOffset: { width: 4, height: 4 },
+        shadowOpacity: 0.15,
+        shadowRadius: 0,
+        elevation: 3,
+    },
+    winLine: {
+        position: "absolute",
+        top: 0,
+        bottom: 0,
+        width: 4,
+        borderStyle: "dashed",
+        borderWidth: 2,
+    },
+    middleLine: {
+        position: "absolute",
+        left: "50%",
+        top: 0,
+        bottom: 0,
+        width: 2,
+        backgroundColor: colors.black + "20",
+    },
+    ropeLine: {
+        height: 6,
+        backgroundColor: "#b58d53",
+        width: "100%",
+        borderWidth: 1,
+        borderColor: colors.black,
+    },
+    scarfContainer: {
+        position: "absolute",
+        top: "50%",
+        marginTop: -16,
+        marginLeft: -16,
+        width: 32,
+        height: 32,
+        justifyContent: "center",
+        alignItems: "center",
+        zIndex: 10,
+    },
+    redScarf: {
+        width: 12,
+        height: 20,
+        backgroundColor: colors.wrong,
+        borderWidth: 2,
+        borderColor: colors.black,
+        borderRadius: 4,
+        transform: [{ rotate: "15deg" }],
+    },
+    scarfGlow: {
+        position: "absolute",
+        width: 32,
+        height: 32,
+        borderRadius: 16,
+        backgroundColor: colors.wrong + "25",
+        zIndex: -1,
+    },
+    tugStatusContainer: {
+        position: "absolute",
+        bottom: 4,
+        left: 0,
+        right: 0,
+        alignItems: "center",
+    },
+    tugStatusText: {
+        fontFamily: "Anton_400Regular",
+        fontSize: 10,
+        color: colors.black + "70",
         textTransform: "uppercase",
     },
 });
