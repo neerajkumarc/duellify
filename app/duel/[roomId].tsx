@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef } from "react";
-import { View, Text, StyleSheet, TouchableOpacity, Modal } from "react-native";
+import { View, Text, StyleSheet, TouchableOpacity, Modal, ScrollView } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { db } from "@/lib/db";
@@ -13,7 +13,6 @@ import Animated, {
     useSharedValue,
     withTiming,
     withSequence,
-    withSpring,
 } from "react-native-reanimated";
 import * as Haptics from "expo-haptics";
 import { colors, layout, spacing } from "../../constants/theme";
@@ -272,8 +271,8 @@ export default function DuelScreen() {
 
                 // Score pop animation
                 scorePopScale.value = withSequence(
-                    withSpring(1.4, { damping: 4 }),
-                    withSpring(1, { damping: 8 })
+                    withTiming(1.2, { duration: 150 }),
+                    withTiming(1, { duration: 150 })
                 );
             } else {
                 // Wrong answer: deduct 3 points (min 0) and reset streak
@@ -300,7 +299,7 @@ export default function DuelScreen() {
                 // Question entrance animation
                 questionScale.value = withSequence(
                     withTiming(0.9, { duration: 50 }),
-                    withSpring(1, { damping: 8 })
+                    withTiming(1, { duration: 150 })
                 );
             }, 600); // 600ms delay for better animation feel
         },
@@ -349,7 +348,7 @@ export default function DuelScreen() {
             >
                 <Animated.View
                     key={countdownValue}
-                    entering={ZoomIn.springify()}
+                    entering={ZoomIn.duration(300)}
                     exiting={FadeOut.duration(200)}
                 >
                     <Text
@@ -390,16 +389,21 @@ export default function DuelScreen() {
         const statusColor = tied ? colors.purple : won ? colors.green : colors.orange;
 
         return (
-            <View
+            <ScrollView
                 style={{
                     flex: 1,
                     backgroundColor: colors.bgBlack,
+                }}
+                contentContainerStyle={{
+                    flexGrow: 1,
                     justifyContent: "center",
                     alignItems: "center",
                     paddingHorizontal: layout.screenPaddingH,
+                    paddingVertical: spacing.xl,
                 }}
+                showsVerticalScrollIndicator={false}
             >
-                <Animated.View entering={ZoomIn.springify()} style={{ alignItems: "center" }}>
+                <Animated.View entering={ZoomIn.duration(300)} style={{ alignItems: "center" }}>
                     <View style={{
                         width: 96,
                         height: 96,
@@ -435,7 +439,7 @@ export default function DuelScreen() {
 
                 {/* Score Cards */}
                 <Animated.View
-                    entering={FadeInUp.delay(300).springify()}
+                    entering={FadeInUp.delay(300).duration(400)}
                     style={{ width: "100%", maxWidth: 340, marginTop: spacing.xxl, gap: spacing.lg }}
                 >
                     {/* Your Score */}
@@ -501,7 +505,7 @@ export default function DuelScreen() {
 
                 {/* Game actions: Rematch and Quit */}
                 <Animated.View
-                    entering={FadeInUp.delay(500).springify()}
+                    entering={FadeInUp.delay(500).duration(400)}
                     style={{ width: "100%", maxWidth: 340, marginTop: spacing.xxl, gap: spacing.sm }}
                 >
                     {/* Rematch action */}
@@ -595,7 +599,7 @@ export default function DuelScreen() {
                         </View>
                     </View>
                 </Modal>
-            </View>
+            </ScrollView>
         );
     }
 

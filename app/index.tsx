@@ -566,7 +566,11 @@ export default function HomeScreen() {
 
       {/* 2. Choose Duel Screen */}
       {screenState === "choose" && (
-        <View style={{ flex: 1, paddingTop: spacing.xl }}>
+        <ScrollView 
+          style={{ flex: 1 }} 
+          contentContainerStyle={{ paddingTop: spacing.xl, paddingBottom: spacing.xl }}
+          showsVerticalScrollIndicator={false}
+        >
           {/* Profile Header */}
           <Animated.View
             entering={FadeInDown.delay(50).springify()}
@@ -667,14 +671,14 @@ export default function HomeScreen() {
             </Text>
           </Animated.View>
 
-          {/* Game list scroll */}
-          <ScrollView contentContainerStyle={{ paddingHorizontal: layout.screenPaddingH, paddingBottom: spacing.xl }}>
+          {/* Game cards */}
+          <View style={{ paddingHorizontal: layout.screenPaddingH, gap: spacing.md }}>
             {/* Math Duel Card */}
             <Animated.View entering={FadeInDown.delay(150).springify()}>
               <TouchableOpacity
                 onPress={() => setScreenState("duel-options")}
                 activeOpacity={0.8}
-                style={[styles.card, { backgroundColor: colors.white }]}
+                style={[styles.card, { backgroundColor: colors.white, marginBottom: 0 }]}
               >
                 <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginBottom: spacing.md }}>
                   <View style={{ flex: 1 }}>
@@ -689,7 +693,7 @@ export default function HomeScreen() {
 
             {/* Flag Guessing Card */}
             <Animated.View entering={FadeInDown.delay(200).springify()}>
-              <View style={[styles.card, { backgroundColor: colors.offwhite, opacity: 0.8 }]}>
+              <View style={[styles.card, { backgroundColor: colors.offwhite, opacity: 0.8, marginBottom: 0 }]}>
                 <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginBottom: spacing.md }}>
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.cardTag, { backgroundColor: colors.purple }]}>COMING SOON</Text>
@@ -700,8 +704,8 @@ export default function HomeScreen() {
                 </View>
               </View>
             </Animated.View>
-          </ScrollView>
-        </View>
+          </View>
+        </ScrollView>
       )}
 
       {/* 3. Duel Options Screen */}

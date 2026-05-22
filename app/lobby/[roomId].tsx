@@ -227,7 +227,7 @@ export default function LobbyScreen() {
                 <TouchableOpacity onPress={() => router.replace("/")} style={styles.backButton}>
                     <Text style={styles.backButtonText}>← BACK</Text>
                 </TouchableOpacity>
-                <Animated.View entering={FadeInDown.delay(100).springify()} style={{ flex: 1, alignItems: "center", marginLeft: -48 }}>
+                <Animated.View entering={FadeInDown.delay(100).duration(400)} style={{ flex: 1, alignItems: "center", marginLeft: -48 }}>
                     <Text style={styles.headerTitle}>
                         LOBBY
                     </Text>
@@ -236,7 +236,7 @@ export default function LobbyScreen() {
 
             {/* QR Code and Room Code (Only for Host) */}
             {isHost === "true" && (
-                <Animated.View entering={FadeInDown.delay(200).springify()} style={{ flexDirection: "row", alignItems: "center", width: "100%", maxWidth: 360, marginBottom: spacing.lg, gap: 16 }}>
+                <Animated.View entering={FadeInDown.delay(200).duration(400)} style={{ flexDirection: "row", alignItems: "center", width: "100%", maxWidth: 360, marginBottom: spacing.lg, gap: 16 }}>
                     {/* QR Code (Left) */}
                     <View style={styles.qrContainer}>
                         <QRCode value={roomId || "none"} size={120} color={colors.black} backgroundColor={colors.white} />
@@ -269,7 +269,7 @@ export default function LobbyScreen() {
             )}
  
             {/* Players */}
-            <Animated.View entering={FadeInUp.delay(300).springify()} style={{ width: "100%", maxWidth: 340, gap: 12, marginBottom: spacing.xl }}>
+            <Animated.View entering={FadeInUp.delay(300).duration(400)} style={{ width: "100%", maxWidth: 340, gap: 12, marginBottom: spacing.xl }}>
                 {/* Player 1 (You) */}
                 <View style={[styles.playerCard, { backgroundColor: colors.green }]}>
                     <View style={[styles.avatar, { backgroundColor: colors.white }]}>
@@ -319,7 +319,7 @@ export default function LobbyScreen() {
 
             {/* Start Button */}
             {isHost === "true" && (
-                <Animated.View entering={FadeInUp.delay(400).springify()} style={{ width: "100%", maxWidth: 340 }}>
+                <Animated.View entering={FadeInUp.delay(400).duration(400)} style={{ width: "100%", maxWidth: 340 }}>
                     <CTAButton 
                         label="🚀 START DUEL" 
                         color="green" 
@@ -330,7 +330,7 @@ export default function LobbyScreen() {
             )}
 
             {isHost !== "true" && (
-                <Animated.View entering={FadeInUp.delay(400).springify()}>
+                <Animated.View entering={FadeInUp.delay(400).duration(400)}>
                     <View style={[styles.playerCard, { backgroundColor: colors.yellow }]}>
                         <Text style={[styles.playerName, { textAlign: 'center' }]}>
                             WAITING FOR HOST... ⏳
