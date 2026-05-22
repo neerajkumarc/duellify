@@ -53,6 +53,7 @@ export default function HomeScreen() {
   const [isSearchingMatch, setIsSearchingMatch] = useState(false);
   const [myPoolId, setMyPoolId] = useState<string | null>(null);
   const [myPoolRoomId, setMyPoolRoomId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
 
   const processedChallenges = useRef<Record<string, boolean>>({});
   const processedPools = useRef<Record<string, boolean>>({});
@@ -233,6 +234,26 @@ export default function HomeScreen() {
 
   const incomingChallenge = challengeData?.profiles?.[0]?.receivedChallenges?.[0];
   const activeSentChallenge = challengeData?.profiles?.[0]?.sentChallenges?.[0];
+
+  // Search profiles query
+  const { data: searchProfilesData } = db.useQuery(
+    searchQuery.trim()
+      ? {
+          profiles: {
+            $: {
+              where: {
+                name: { $ilike: `%${searchQuery.trim()}%` },
+              },
+              limit: 20,
+            },
+          },
+        }
+      : null
+  );
+
+  const searchResults = (searchProfilesData?.profiles || []).filter(
+    (p: any) => p.id !== profileId
+  );
 
   // 6. Handle Outgoing Challenge Status Changes
   useEffect(() => {
@@ -438,6 +459,13 @@ export default function HomeScreen() {
       ]);
     } else {
       // Remove friend / cancel request
+      db.transact([db.tx.friendships[friendState.id].delete()]);
+    }
+  };
+
+  const handleDeclineFriendRequest = (targetUser: any) => {
+    const friendState = getFriendship(targetUser.id);
+    if (friendState) {
       db.transact([db.tx.friendships[friendState.id].delete()]);
     }
   };
@@ -852,7 +880,121 @@ export default function HomeScreen() {
             </Text>
           </Animated.View>
 
+          {/* Search Bar Container */}
+          <View style={styles.searchSection}>
+            <Text style={styles.sectionHeader}>SEARCH PLAYERS</Text>
+            <View style={styles.searchRow}>
+              <TextInput
+                value={searchQuery}
+                onChangeText={setSearchQuery}
+                placeholder="ENTER PLAYER NAME..."
+                placeholderTextColor={colors.white + "60"}
+                style={styles.searchInput}
+                autoCapitalize="characters"
+                autoCorrect={false}
+              />
+              {searchQuery.length > 0 && (
+                <TouchableOpacity
+                  onPress={() => setSearchQuery("")}
+                  style={styles.clearSearchBtn}
+                >
+                  <Ionicons name="close" size={20} color={colors.black} />
+                </TouchableOpacity>
+              )}
+            </View>
+          </View>
+
           <ScrollView contentContainerStyle={{ paddingBottom: spacing.xl }}>
+            {/* Search Results */}
+            {searchQuery.trim().length > 0 && (
+              <View style={{ marginBottom: spacing.lg }}>
+                <Text style={styles.sectionHeader}>SEARCH RESULTS ({searchResults.length})</Text>
+                {searchResults.length === 0 ? (
+                  <View style={styles.emptyFriendsCard}>
+                    <Text style={styles.emptyFriendsText}>NO PLAYERS FOUND 🔍</Text>
+                    <Text style={styles.emptyFriendsSubtext}>
+                      Try searching with another name or check spelling.
+                    </Text>
+                  </View>
+                ) : (
+                  <View style={{ gap: spacing.sm }}>
+                    {searchResults.map((user: any) => {
+                      const friendState = getFriendship(user.id);
+                      return (
+                        <View key={user.id} style={[styles.friendCard, { backgroundColor: colors.white }]}>
+                          <View style={[styles.friendAvatar, { backgroundColor: colors[user.avatarColor as keyof typeof colors] || colors.green }]}>
+                            <Text style={styles.friendAvatarText}>{user.name.charAt(0).toUpperCase()}</Text>
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text style={[styles.friendName, { color: colors.black }]}>{user.name}</Text>
+                            <Text style={[styles.friendStatusText, { color: colors.black + "80" }]}>
+                              WINS: {user.wins || 0} | LOSSES: {user.losses || 0}
+                            </Text>
+                          </View>
+                          {/* Friendship actions button state */}
+                          {(() => {
+                            if (!friendState) {
+                              return (
+                                <TouchableOpacity
+                                  onPress={() => handleFriendAction(user)}
+                                  style={[styles.friendCardBtnChallenge, { backgroundColor: colors.green }]}
+                                >
+                                  <Text style={styles.friendChallengeBtnText}>➕ ADD</Text>
+                                </TouchableOpacity>
+                              );
+                            }
+                            if (friendState.status === "pending") {
+                              if (friendState.type === "sent") {
+                                return (
+                                  <TouchableOpacity
+                                    onPress={() => handleFriendAction(user)}
+                                    style={[styles.friendCardBtnChallenge, { backgroundColor: colors.orange }]}
+                                  >
+                                    <Text style={[styles.friendChallengeBtnText, { color: colors.white }]}>⏳ CANCEL</Text>
+                                  </TouchableOpacity>
+                                );
+                              } else {
+                                return (
+                                  <View style={{ flexDirection: "row", gap: 6 }}>
+                                    <TouchableOpacity
+                                      onPress={() => handleFriendAction(user)}
+                                      style={styles.friendCardBtnAccept}
+                                    >
+                                      <Ionicons name="checkmark" size={18} color={colors.white} />
+                                    </TouchableOpacity>
+                                    <TouchableOpacity
+                                      onPress={() => handleDeclineFriendRequest(user)}
+                                      style={styles.friendCardBtnDecline}
+                                    >
+                                      <Ionicons name="close" size={18} color={colors.white} />
+                                    </TouchableOpacity>
+                                  </View>
+                                );
+                              }
+                            }
+                            // Accepted (already friends)
+                            return (
+                              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                                <Text style={{ fontFamily: "Anton_400Regular", color: colors.green, fontSize: 14 }}>👥 FRIENDS</Text>
+                                <TouchableOpacity
+                                  onPress={() => handleFriendAction(user)}
+                                  style={[styles.friendCardBtnDecline, { padding: 6 }]}
+                                >
+                                  <Ionicons name="trash-outline" size={14} color={colors.white} />
+                                </TouchableOpacity>
+                              </View>
+                            );
+                          })()}
+                        </View>
+                      );
+                    })}
+                  </View>
+                )}
+                {/* Horizontal Divider */}
+                <View style={{ height: 2, backgroundColor: colors.white + "20", marginVertical: spacing.lg }} />
+              </View>
+            )}
+
             {/* Pending Requests */}
             {(() => {
               const pendingRequests = receivedFriendships.filter((f: any) => f.status === "pending");
@@ -880,7 +1022,7 @@ export default function HomeScreen() {
                             <Ionicons name="checkmark" size={18} color={colors.white} />
                           </TouchableOpacity>
                           <TouchableOpacity
-                            onPress={() => handleFriendAction(req.sender)}
+                            onPress={() => handleDeclineFriendRequest(req.sender)}
                             style={styles.friendCardBtnDecline}
                           >
                             <Ionicons name="close" size={18} color={colors.white} />
@@ -1062,11 +1204,19 @@ export default function HomeScreen() {
                       );
                     } else {
                       return (
-                        <CTAButton
-                          label="✅ ACCEPT REQUEST"
-                          color="purple"
-                          onPress={() => handleFriendAction(selectedUser)}
-                        />
+                        <>
+                          <CTAButton
+                            label="✅ ACCEPT REQUEST"
+                            color="purple"
+                            onPress={() => handleFriendAction(selectedUser)}
+                          />
+                          <CTAButton
+                            label="❌ DECLINE REQUEST"
+                            color="wrong"
+                            variant="outline"
+                            onPress={() => handleDeclineFriendRequest(selectedUser)}
+                          />
+                        </>
                       );
                     }
                   }
@@ -1612,5 +1762,37 @@ const styles = StyleSheet.create({
     fontFamily: "Anton_400Regular",
     fontSize: 10,
     lineHeight: 12,
+  },
+  searchSection: {
+    marginBottom: spacing.md,
+    width: "100%",
+  },
+  searchRow: {
+    flexDirection: "row",
+    gap: spacing.sm,
+    alignItems: "center",
+  },
+  searchInput: {
+    flex: 1,
+    backgroundColor: colors.black,
+    borderWidth: layout.cardBorderWidth,
+    borderColor: colors.white,
+    borderRadius: layout.borderRadius.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    fontSize: 18,
+    fontFamily: "Anton_400Regular",
+    color: colors.white,
+    textTransform: "uppercase",
+  },
+  clearSearchBtn: {
+    backgroundColor: colors.white,
+    borderWidth: layout.cardBorderWidth,
+    borderColor: colors.black,
+    borderRadius: layout.borderRadius.pill,
+    width: 36,
+    height: 36,
+    justifyContent: "center",
+    alignItems: "center",
   },
 });

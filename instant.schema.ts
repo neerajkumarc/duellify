@@ -17,7 +17,7 @@ const _schema = i.schema({
       value: i.string(),
     }),
     profiles: i.entity({
-      name: i.string(),
+      name: i.string().indexed(),
       lastActiveAt: i.number().indexed(),
       status: i.string(), // "idle" | "in-lobby" | "in-game"
       avatarColor: i.string(), // "green" | "purple" | "orange" | "yellow" | "blue"
