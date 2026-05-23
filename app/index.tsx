@@ -32,7 +32,7 @@ import { generateRandomUsername } from "@/lib/username";
 import { colors, layout, spacing } from "../constants/theme";
 import { CTAButton } from "../components/Button";
 
-type ScreenState = "onboarding" | "choose" | "duel-options" | "friends-list";
+type ScreenState = "onboarding" | "choose" | "duel-options" | "friends-list" | "leaderboard";
 
 export default function HomeScreen() {
   const router = useRouter();
@@ -216,18 +216,18 @@ export default function HomeScreen() {
   const { data: friendshipData } = db.useQuery(
     profileId
       ? {
-          profiles: {
-            $: {
-              where: { id: profileId },
-            },
-            sentFriendships: {
-              receiver: {},
-            },
-            receivedFriendships: {
-              sender: {},
-            },
+        profiles: {
+          $: {
+            where: { id: profileId },
           },
-        }
+          sentFriendships: {
+            receiver: {},
+          },
+          receivedFriendships: {
+            sender: {},
+          },
+        },
+      }
       : null
   );
 
@@ -236,28 +236,42 @@ export default function HomeScreen() {
   const receivedFriendships = myProfile?.receivedFriendships || [];
   const pendingCount = receivedFriendships.filter((f: any) => f.status === "pending").length;
 
+  // 4b. Initialize wins/losses to 0 if not present to ensure profile is indexed for leaderboard
+  useEffect(() => {
+    if (myProfile && profileId) {
+      if (myProfile.wins === undefined || myProfile.losses === undefined) {
+        db.transact([
+          db.tx.profiles[profileId].update({
+            wins: myProfile.wins ?? 0,
+            losses: myProfile.losses ?? 0,
+          }),
+        ]);
+      }
+    }
+  }, [myProfile, profileId]);
+
   // 5. Database Queries: Challenges Listener (Incoming & Outgoing)
   const { data: challengeData } = db.useQuery(
     profileId
       ? {
-          profiles: {
+        profiles: {
+          $: {
+            where: { id: profileId },
+          },
+          receivedChallenges: {
+            challenger: {},
             $: {
-              where: { id: profileId },
-            },
-            receivedChallenges: {
-              challenger: {},
-              $: {
-                where: { status: "pending" },
-              },
-            },
-            sentChallenges: {
-              challenged: {},
-              $: {
-                order: { createdAt: "desc" },
-              },
+              where: { status: "pending" },
             },
           },
-        }
+          sentChallenges: {
+            challenged: {},
+            $: {
+              order: { createdAt: "desc" },
+            },
+          },
+        },
+      }
       : null
   );
 
@@ -269,20 +283,34 @@ export default function HomeScreen() {
   const { data: searchProfilesData } = db.useQuery(
     debouncedSearchQuery.trim()
       ? {
-          profiles: {
-            $: {
-              where: {
-                name: { $ilike: `%${debouncedSearchQuery.trim()}%` },
-              },
-              limit: 20,
+        profiles: {
+          $: {
+            where: {
+              name: { $ilike: `%${debouncedSearchQuery.trim()}%` },
             },
+            limit: 20,
           },
-        }
+        },
+      }
       : null
   );
 
   const searchResults = (searchProfilesData?.profiles || []).filter(
     (p: any) => p.id !== profileId
+  );
+
+  // 5b. Database Queries: Leaderboard (Reactive top 50 players ordered by wins)
+  const { data: leaderboardData } = db.useQuery(
+    screenState === "leaderboard"
+      ? {
+        profiles: {
+          $: {
+            order: { wins: "desc" },
+            limit: 50,
+          },
+        },
+      }
+      : null
   );
 
   // 6. Handle Outgoing Challenge Status Changes
@@ -304,13 +332,13 @@ export default function HomeScreen() {
   const { data: myPoolData } = db.useQuery(
     myPoolId
       ? {
-          matchmakingPool: {
-            guest: {},
-            $: {
-              where: { id: myPoolId },
-            },
+        matchmakingPool: {
+          guest: {},
+          $: {
+            where: { id: myPoolId },
           },
-        }
+        },
+      }
       : null
   );
 
@@ -439,7 +467,7 @@ export default function HomeScreen() {
             createdAt: Date.now(),
             gameType: selectedGame,
           })
-          .link({ host: profileId }),
+            .link({ host: profileId }),
         ]);
 
         setMyPoolId(newPoolId);
@@ -506,7 +534,7 @@ export default function HomeScreen() {
     setShowUserModal(false);
     setShowGamePromptModal(false);
     setChallengeTargetUser(null);
-    
+
     const challengeRoomId = id().slice(0, 8);
     const cId = id();
 
@@ -596,7 +624,7 @@ export default function HomeScreen() {
   // ── Unified rendering based on screenState ──
   return (
     <View style={{ flex: 1, backgroundColor: colors.bgBlack }}>
-      
+
       {/* 1. Onboarding Screen */}
       {screenState === "onboarding" && (
         <KeyboardAvoidingView
@@ -646,48 +674,65 @@ export default function HomeScreen() {
 
       {/* 2. Choose Duel Screen */}
       {screenState === "choose" && (
-        <ScrollView 
-          style={{ flex: 1 }} 
-          contentContainerStyle={{ paddingTop: spacing.xl, paddingBottom: spacing.xl }}
+        <ScrollView
+          style={{ flex: 1, backgroundColor: colors.bgBlack }}
+          contentContainerStyle={{ paddingTop: spacing.xl, paddingBottom: spacing.xxxl }}
           showsVerticalScrollIndicator={false}
         >
           {/* Profile Header */}
           <Animated.View
             entering={FadeInDown.delay(50).springify()}
-            style={styles.profileHeader}
+            style={{ marginBottom: spacing.md, paddingHorizontal: layout.screenPaddingH }}
           >
-            <TouchableOpacity
-              onPress={() => setScreenState("onboarding")}
-              activeOpacity={0.7}
-              style={{ flexDirection: "row", alignItems: "center", flex: 1 }}
-            >
-              <View style={[styles.avatar, { backgroundColor: colors[avatarColor as keyof typeof colors] || colors.green }]}>
-                <Text style={styles.avatarText}>{name.charAt(0).toUpperCase()}</Text>
-              </View>
-              <View style={{ marginLeft: spacing.md }}>
-                <Text style={styles.profileName}>{name}</Text>
-                <Text style={{ color: colors.green, fontFamily: "Anton_400Regular", fontSize: 14 }}>
-                  ✏️ EDIT USERNAME
-                </Text>
-              </View>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              onPress={() => {
-                setCameFromGameSelection(false);
-                setScreenState("friends-list");
-              }}
-              activeOpacity={0.7}
-              style={styles.friendsNavBtn}
-            >
-              <Ionicons name="people" size={24} color={colors.black} />
-              <Text style={styles.friendsNavText}>FRIENDS</Text>
-              {pendingCount > 0 && (
-                <View style={styles.friendsBadge}>
-                  <Text style={styles.friendsBadgeText}>{pendingCount}</Text>
+            {/* Top Row: User Avatar & Username Details (Single Row layout) */}
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: spacing.md }}>
+              <TouchableOpacity
+                onPress={() => setScreenState("onboarding")}
+                activeOpacity={0.7}
+                style={{ flexDirection: "row", alignItems: "center", flex: 1 }}
+              >
+                <View style={[styles.avatar, { backgroundColor: colors[avatarColor as keyof typeof colors] || colors.green }]}>
+                  <Text style={styles.avatarText}>{name.charAt(0).toUpperCase()}</Text>
                 </View>
-              )}
-            </TouchableOpacity>
+                <View style={{ marginLeft: spacing.md, flex: 1 }}>
+                  <Text style={styles.profileName} numberOfLines={1}>{name}</Text>
+                  <Text style={{ color: colors.green, fontFamily: "Anton_400Regular", fontSize: 14 }}>
+                    ✏️ EDIT USERNAME
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            </View>
+
+            {/* Bottom Row: Quick Navigation Badges (RANK & FRIENDS side-by-side) */}
+            <View style={{ flexDirection: "row", gap: spacing.xs }}>
+              {/* Leaderboard Button */}
+              <TouchableOpacity
+                onPress={() => setScreenState("leaderboard")}
+                activeOpacity={0.7}
+                style={[styles.friendsNavBtn, { backgroundColor: colors.yellow, flex: 1, justifyContent: "center" }]}
+              >
+                <Ionicons name="trophy" size={20} color={colors.black} />
+                <Text style={styles.friendsNavText} numberOfLines={1}>RANK</Text>
+              </TouchableOpacity>
+
+              {/* Friends Button */}
+              <TouchableOpacity
+                onPress={() => {
+                  setCameFromGameSelection(false);
+                  setScreenState("friends-list");
+                }}
+                activeOpacity={0.7}
+                style={[styles.friendsNavBtn, { flex: 1, justifyContent: "center" }]}
+              >
+                <Ionicons name="people" size={20} color={colors.black} />
+                <Text style={styles.friendsNavText} numberOfLines={1}>FRIENDS</Text>
+                {pendingCount > 0 && (
+                  <View style={styles.friendsBadge}>
+                    <Text style={styles.friendsBadgeText}>{pendingCount}</Text>
+                  </View>
+                )}
+              </TouchableOpacity>
+            </View>
           </Animated.View>
 
           {/* Stories Bar (Online Users) */}
@@ -789,7 +834,7 @@ export default function HomeScreen() {
               >
                 <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginBottom: spacing.md }}>
                   <View style={{ flex: 1 }}>
-                    <Text style={[styles.cardTag, { backgroundColor: colors.orange }]}>RAPID FIRE</Text>
+                    <Text style={[styles.cardTag, { backgroundColor: colors.orange, color: colors.white }]}>RAPID FIRE</Text>
                     <Text style={styles.cardTitle}>TUG OF WAR</Text>
                     <Text style={styles.cardSubtitle}>PULL THE ROPE BY SOLVING MATH FASTER</Text>
                   </View>
@@ -821,7 +866,7 @@ export default function HomeScreen() {
           behavior={Platform.OS === "ios" ? "padding" : "height"}
           style={{ flex: 1 }}
         >
-          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: layout.screenPaddingH, paddingTop: spacing.xl, paddingBottom: spacing.xl }}>
+          <ScrollView style={{ flex: 1, backgroundColor: colors.bgBlack }} contentContainerStyle={{ paddingHorizontal: layout.screenPaddingH, paddingTop: spacing.xl, paddingBottom: spacing.xl }}>
             <TouchableOpacity
               onPress={() => {
                 setCameFromGameSelection(false);
@@ -995,7 +1040,7 @@ export default function HomeScreen() {
             </View>
           </View>
 
-          <ScrollView contentContainerStyle={{ paddingBottom: spacing.xl }}>
+          <ScrollView style={{ flex: 1, backgroundColor: colors.bgBlack }} contentContainerStyle={{ paddingBottom: spacing.xl }}>
             {/* Search Results */}
             {debouncedSearchQuery.trim().length > 0 && (
               <View style={{ marginBottom: spacing.lg }}>
@@ -1184,6 +1229,156 @@ export default function HomeScreen() {
         </View>
       )}
 
+      {/* 2c. Global Leaderboard Screen */}
+      {screenState === "leaderboard" && (
+        <View style={{ flex: 1, paddingHorizontal: layout.screenPaddingH, paddingTop: spacing.xl }}>
+          {/* Back Button */}
+          <TouchableOpacity
+            onPress={() => setScreenState("choose")}
+            activeOpacity={0.7}
+            style={[styles.backButton, { marginBottom: spacing.md }]}
+          >
+            <Text style={styles.backButtonText}>← BACK</Text>
+          </TouchableOpacity>
+
+          {/* Title */}
+          <Animated.View entering={FadeIn.springify()} style={{ marginBottom: spacing.md }}>
+            <Text style={[styles.title, { color: colors.white, fontSize: 36, lineHeight: 36 }]}>
+              GLOBAL
+            </Text>
+            <Text style={[styles.title, { color: colors.yellow, fontSize: 48, lineHeight: 48 }]}>
+              RANKINGS 🏆
+            </Text>
+          </Animated.View>
+
+          {/* Leaderboard ScrollView List */}
+          <ScrollView
+            style={{ flex: 1, backgroundColor: colors.bgBlack }}
+            contentContainerStyle={{ paddingBottom: spacing.xl }}
+            showsVerticalScrollIndicator={false}
+          >
+            {(() => {
+              const playersList = leaderboardData?.profiles || [];
+              if (playersList.length === 0) {
+                return (
+                  <View style={[styles.emptyFriendsCard, { marginTop: spacing.xl }]}>
+                    <Text style={styles.emptyFriendsText}>LOADING LEADERBOARD... ⏳</Text>
+                  </View>
+                );
+              }
+
+              return (
+                <View style={{ gap: spacing.sm }}>
+                  {playersList.map((player: any, index: number) => {
+                    const isMe = player.id === profileId;
+                    const rank = index + 1;
+
+                    // Podium Emojis/Badges
+                    let rankBadge = `#${rank}`;
+                    let isTopThree = false;
+
+                    if (rank === 1) {
+                      rankBadge = "🥇";
+                      isTopThree = true;
+                    } else if (rank === 2) {
+                      rankBadge = "🥈";
+                      isTopThree = true;
+                    } else if (rank === 3) {
+                      rankBadge = "🥉";
+                      isTopThree = true;
+                    }
+
+                    // Calculate Win Rate
+                    const totalMatches = (player.wins || 0) + (player.losses || 0);
+                    const winRate = totalMatches > 0
+                      ? Math.round(((player.wins || 0) / totalMatches) * 100)
+                      : 0;
+
+                    return (
+                      <TouchableOpacity
+                        key={player.id}
+                        onPress={() => {
+                          setSelectedUser(player);
+                          setShowUserModal(true);
+                        }}
+                        activeOpacity={0.8}
+                        style={[
+                          styles.friendCard,
+                          {
+                            backgroundColor: colors.white,
+                            borderColor: isMe ? colors.green : colors.black,
+                            borderWidth: isMe ? 4 : layout.cardBorderWidth,
+                            shadowColor: isMe ? colors.green : colors.black,
+                          }
+                        ]}
+                      >
+                        {/* Rank Badge */}
+                        <View style={{
+                          width: 44,
+                          height: 44,
+                          borderRadius: 22,
+                          backgroundColor: isTopThree ? colors.offwhite : colors.black,
+                          borderWidth: 2,
+                          borderColor: colors.black,
+                          justifyContent: "center",
+                          alignItems: "center",
+                          marginRight: spacing.xs,
+                        }}>
+                          <Text style={{
+                            fontFamily: "Anton_400Regular",
+                            fontSize: isTopThree ? 24 : 14,
+                            color: isTopThree ? colors.black : colors.white,
+                          }}>
+                            {rankBadge}
+                          </Text>
+                        </View>
+
+                        {/* Player Avatar */}
+                        <View style={[
+                          styles.friendAvatar,
+                          { backgroundColor: colors[player.avatarColor as keyof typeof colors] || colors.purple }
+                        ]}>
+                          <Text style={styles.friendAvatarText}>
+                            {player.name.charAt(0).toUpperCase()}
+                          </Text>
+                        </View>
+
+                        {/* Player Name and Stats */}
+                        <View style={{ flex: 1 }}>
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                            <Text style={[styles.friendName, { color: colors.black }]} numberOfLines={1}>
+                              {player.name}
+                            </Text>
+                            {isMe && (
+                              <View style={[styles.youBadge, { backgroundColor: colors.green }]}>
+                                <Text style={[styles.youBadgeText, { color: colors.black }]}>YOU</Text>
+                              </View>
+                            )}
+                          </View>
+                          <Text style={[styles.friendStatusText, { color: colors.black + "80" }]}>
+                            {player.wins || 0} WINS - {player.losses || 0} LOSSES {totalMatches > 0 && `(${winRate}% WR)`}
+                          </Text>
+                        </View>
+
+                        {/* Quick Challenge Action (if not me) */}
+                        {!isMe && (
+                          <TouchableOpacity
+                            onPress={() => handleChallengeUser(player)}
+                            style={[styles.friendCardBtnChallenge, { backgroundColor: colors.orange }]}
+                          >
+                            <Text style={styles.friendChallengeBtnText}>⚔️ DUEL</Text>
+                          </TouchableOpacity>
+                        )}
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              );
+            })()}
+          </ScrollView>
+        </View>
+      )}
+
       {/* ── GLOBAL OVERLAYS & MODALS ── */}
 
       {/* 1. Searching Match / Quick Match Overlay */}
@@ -1273,32 +1468,81 @@ export default function HomeScreen() {
         <View style={styles.userModalContainer}>
           {selectedUser && (
             <View style={styles.userModalCard}>
-              {/* Avatar circle */}
-              <View style={[styles.userModalAvatar, { backgroundColor: colors[selectedUser.avatarColor as keyof typeof colors] || colors.purple }]}>
-                <Text style={styles.userModalAvatarText}>
-                  {selectedUser.name.charAt(0).toUpperCase()}
-                </Text>
-              </View>
+              {/* Side-by-side Avatar and Stats Card */}
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", width: "100%", gap: spacing.md, marginBottom: spacing.md }}>
+                {/* Left Column: Avatar, Name & Status */}
+                <View style={{ flex: 1, alignItems: "center" }}>
+                  {/* Avatar circle */}
+                  <View style={[
+                    styles.userModalAvatar, 
+                    { 
+                      width: 72, 
+                      height: 72, 
+                      borderRadius: 36, 
+                      backgroundColor: colors[selectedUser.avatarColor as keyof typeof colors] || colors.purple,
+                      marginBottom: spacing.sm 
+                    }
+                  ]}>
+                    <Text style={[styles.userModalAvatarText, { fontSize: 32 }]}>
+                      {selectedUser.name.charAt(0).toUpperCase()}
+                    </Text>
+                  </View>
 
-              <Text style={styles.userModalName}>{selectedUser.name}</Text>
+                  <Text style={[styles.userModalName, { fontSize: 20, textAlign: "center", marginBottom: spacing.xs }]} numberOfLines={1}>
+                    {selectedUser.name}
+                  </Text>
 
-              {/* Status ring tag */}
-              <View style={[styles.userStatusTag, { borderColor: getStatusColor(selectedUser.status) }]}>
-                <Text style={[styles.userStatusText, { color: getStatusColor(selectedUser.status) }]}>
-                  {getStatusLabel(selectedUser.status)}
-                </Text>
-              </View>
-
-              {/* Wins / Losses stats */}
-              <View style={styles.statsCard}>
-                <View style={styles.statsCol}>
-                  <Text style={styles.statsNum}>{selectedUser.wins || 0}</Text>
-                  <Text style={styles.statsLbl}>WINS 🏆</Text>
+                  {/* Status ring tag */}
+                  <View style={[styles.userStatusTag, { borderColor: getStatusColor(selectedUser.status), marginBottom: 0, paddingHorizontal: spacing.sm }]}>
+                    <Text style={[styles.userStatusText, { color: getStatusColor(selectedUser.status) }]}>
+                      {getStatusLabel(selectedUser.status)}
+                    </Text>
+                  </View>
                 </View>
-                <View style={styles.statsDivider} />
-                <View style={styles.statsCol}>
-                  <Text style={styles.statsNum}>{selectedUser.losses || 0}</Text>
-                  <Text style={styles.statsLbl}>LOSSES 💀</Text>
+
+                {/* Right Column: Stats Group (Optimized vertical stack of high-contrast flat badges) */}
+                <View style={{ flex: 1.2, gap: spacing.sm, justifyContent: "center", alignSelf: "stretch" }}>
+                  {/* Wins Stat Badge */}
+                  <View style={{
+                    backgroundColor: colors.green,
+                    borderWidth: 2,
+                    borderColor: colors.black,
+                    borderRadius: layout.borderRadius.md,
+                    paddingVertical: spacing.sm - 2,
+                    paddingHorizontal: spacing.md,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    shadowColor: colors.black,
+                    shadowOffset: { width: 3, height: 3 },
+                    shadowOpacity: 1,
+                    shadowRadius: 0,
+                    elevation: 2,
+                  }}>
+                    <Text style={{ fontFamily: "Anton_400Regular", fontSize: 13, color: colors.black }}>WINS 🏆</Text>
+                    <Text style={{ fontFamily: "Anton_400Regular", fontSize: 24, color: colors.black }}>{selectedUser.wins || 0}</Text>
+                  </View>
+
+                  {/* Losses Stat Badge */}
+                  <View style={{
+                    backgroundColor: colors.offwhite,
+                    borderWidth: 2,
+                    borderColor: colors.black,
+                    borderRadius: layout.borderRadius.md,
+                    paddingVertical: spacing.sm - 2,
+                    paddingHorizontal: spacing.md,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    shadowColor: colors.black,
+                    shadowOffset: { width: 3, height: 3 },
+                    shadowOpacity: 1,
+                    shadowRadius: 0,
+                    elevation: 2,
+                  }}>
+                    <Text style={{ fontFamily: "Anton_400Regular", fontSize: 13, color: colors.black + "80" }}>LOSSES 💀</Text>
+                    <Text style={{ fontFamily: "Anton_400Regular", fontSize: 24, color: colors.black }}>{selectedUser.losses || 0}</Text>
+                  </View>
                 </View>
               </View>
 
@@ -1538,12 +1782,12 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     backgroundColor: colors.white,
-    paddingHorizontal: spacing.md,
+    paddingHorizontal: 10,
     paddingVertical: spacing.xs,
     borderRadius: layout.borderRadius.pill,
     borderWidth: layout.cardBorderWidth,
     borderColor: colors.black,
-    gap: 6,
+    gap: 4,
     position: "relative",
   },
   friendsNavText: {
@@ -1631,6 +1875,11 @@ const styles = StyleSheet.create({
     marginBottom: spacing.lg,
     borderWidth: layout.cardBorderWidth,
     borderColor: colors.black,
+    shadowColor: colors.black,
+    shadowOffset: { width: 5, height: 5 },
+    shadowOpacity: 1,
+    shadowRadius: 0,
+    elevation: 4,
   },
   cardTag: {
     backgroundColor: colors.green,
@@ -1713,7 +1962,7 @@ const styles = StyleSheet.create({
   cornerTR: { top: 0, right: 0, borderTopWidth: 6, borderRightWidth: 6, borderTopRightRadius: 16 },
   cornerBL: { bottom: 0, left: 0, borderBottomWidth: 6, borderLeftWidth: 6, borderBottomLeftRadius: 16 },
   cornerBR: { bottom: 0, right: 0, borderBottomWidth: 6, borderRightWidth: 6, borderBottomRightRadius: 16 },
-  
+
   // Friends List Styles
   sectionHeader: {
     fontFamily: "Anton_400Regular",
@@ -1731,6 +1980,11 @@ const styles = StyleSheet.create({
     borderColor: colors.black,
     gap: 12,
     marginBottom: spacing.xs,
+    shadowColor: colors.black,
+    shadowOffset: { width: 3, height: 3 },
+    shadowOpacity: 1,
+    shadowRadius: 0,
+    elevation: 3,
   },
   friendAvatar: {
     width: 48,
@@ -1781,7 +2035,7 @@ const styles = StyleSheet.create({
   friendChallengeBtnText: {
     fontFamily: "Anton_400Regular",
     fontSize: 14,
-    color: colors.black,
+    color: colors.white,
   },
   emptyFriendsCard: {
     backgroundColor: colors.black,
@@ -1855,6 +2109,11 @@ const styles = StyleSheet.create({
     width: "100%",
     maxWidth: 360,
     alignItems: "center",
+    shadowColor: colors.black,
+    shadowOffset: { width: 6, height: 6 },
+    shadowOpacity: 1,
+    shadowRadius: 0,
+    elevation: 5,
   },
   challengeIcon: {
     fontSize: 64,
@@ -1893,6 +2152,11 @@ const styles = StyleSheet.create({
     width: "100%",
     maxWidth: 340,
     alignItems: "center",
+    shadowColor: colors.black,
+    shadowOffset: { width: 6, height: 6 },
+    shadowOpacity: 1,
+    shadowRadius: 0,
+    elevation: 5,
   },
   userModalAvatar: {
     width: 96,

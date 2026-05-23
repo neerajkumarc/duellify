@@ -21,7 +21,7 @@ const _schema = i.schema({
       lastActiveAt: i.number().indexed(),
       status: i.string(), // "idle" | "in-lobby" | "in-game"
       avatarColor: i.string(), // "green" | "purple" | "orange" | "yellow" | "blue"
-      wins: i.number().optional(),
+      wins: i.number().optional().indexed(),
       losses: i.number().optional(),
     }),
     friendships: i.entity({

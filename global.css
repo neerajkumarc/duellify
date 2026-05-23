@@ -1,3 +1,25 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* Force dark theme backgrounds across all web containers to prevent white space/overscroll bleed */
+html,
+body,
+#root,
+#__next,
+[data-reactroot],
+body > div,
+#root > div {
+  background-color: #0A0A0A !important;
+  color: #FFFFFF !important;
+}
+
+/* Ensure full viewport height stretch */
+html, body, #root {
+  height: 100% !important;
+  min-height: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow-x: hidden !important;
+}
+

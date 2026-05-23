@@ -1,7 +1,9 @@
 import React from 'react';
 import { TouchableOpacity, Text, StyleSheet, View } from 'react-native';
 import { colors, layout, spacing } from '../constants/theme';
-import Animated, { useAnimatedStyle, withSpring } from 'react-native-reanimated';
+import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+
+const AnimatedTouchableOpacity = Animated.createAnimatedComponent(TouchableOpacity);
 
 interface AnswerButtonProps {
   label: string;
@@ -11,6 +13,14 @@ interface AnswerButtonProps {
 }
 
 export function AnswerButton({ label, state = 'default', onPress, disabled }: AnswerButtonProps) {
+  const scale = useSharedValue(1);
+
+  const animatedStyle = useAnimatedStyle(() => {
+    return {
+      transform: [{ scale: scale.value }],
+    };
+  });
+
   const getBackgroundColor = () => {
     switch (state) {
       case 'selected': return colors.purple;
@@ -27,17 +37,20 @@ export function AnswerButton({ label, state = 'default', onPress, disabled }: An
   };
 
   return (
-    <TouchableOpacity 
+    <AnimatedTouchableOpacity 
       activeOpacity={0.7} 
       onPress={onPress} 
+      onPressIn={() => { scale.value = withSpring(0.95, { damping: 10, stiffness: 200 }); }}
+      onPressOut={() => { scale.value = withSpring(1, { damping: 10, stiffness: 200 }); }}
       disabled={disabled || state === 'disabled'}
       style={[
         styles.answerContainer,
-        { backgroundColor: getBackgroundColor() }
+        { backgroundColor: getBackgroundColor() },
+        animatedStyle
       ]}
     >
       <Text style={[styles.answerText, { color: getTextColor() }]}>{label}</Text>
-    </TouchableOpacity>
+    </AnimatedTouchableOpacity>
   );
 }
 
@@ -58,6 +71,14 @@ const splitEmoji = (label: string) => {
 };
 
 export function CTAButton({ label, variant = 'filled', color = 'green', onPress, disabled }: CTAButtonProps) {
+  const scale = useSharedValue(1);
+
+  const animatedStyle = useAnimatedStyle(() => {
+    return {
+      transform: [{ scale: scale.value }],
+    };
+  });
+
   const containerStyle = variant === 'filled' 
     ? [styles.ctaFilled, { backgroundColor: colors[color] }]
     : [styles.ctaOutline, { borderColor: colors[color] }];
@@ -68,13 +89,16 @@ export function CTAButton({ label, variant = 'filled', color = 'green', onPress,
     : (color === 'black' || color === 'wrong' || color === 'orange' ? colors.white : colors.black);
 
   return (
-    <TouchableOpacity 
+    <AnimatedTouchableOpacity 
       activeOpacity={0.7} 
       onPress={onPress} 
+      onPressIn={() => { scale.value = withSpring(0.96, { damping: 10, stiffness: 200 }); }}
+      onPressOut={() => { scale.value = withSpring(1, { damping: 10, stiffness: 200 }); }}
       disabled={disabled}
       style={[
         containerStyle,
-        disabled && { opacity: 0.5 }
+        disabled && { opacity: 0.5 },
+        animatedStyle
       ]}
     >
       <View style={styles.ctaContent}>
@@ -87,7 +111,7 @@ export function CTAButton({ label, variant = 'filled', color = 'green', onPress,
           {text}
         </Text>
       </View>
-    </TouchableOpacity>
+    </AnimatedTouchableOpacity>
   );
 }
 
@@ -101,6 +125,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     width: '100%',
+    shadowColor: colors.black,
+    shadowOffset: { width: 4, height: 4 },
+    shadowOpacity: 1,
+    shadowRadius: 0,
+    elevation: 3,
   },
   answerText: {
     fontFamily: 'Anton_400Regular',
@@ -117,6 +146,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     flexDirection: 'row',
+    shadowColor: colors.black,
+    shadowOffset: { width: 4, height: 4 },
+    shadowOpacity: 1,
+    shadowRadius: 0,
+    elevation: 3,
   },
   ctaOutline: {
     backgroundColor: 'transparent',
@@ -127,6 +161,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     flexDirection: 'row',
+    shadowColor: colors.black,
+    shadowOffset: { width: 4, height: 4 },
+    shadowOpacity: 1,
+    shadowRadius: 0,
+    elevation: 3,
   },
   ctaText: {
     fontFamily: 'Anton_400Regular',
