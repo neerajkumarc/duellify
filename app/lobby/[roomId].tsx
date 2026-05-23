@@ -60,13 +60,13 @@ export default function LobbyScreen() {
                 } else {
                     router.replace({
                         pathname: "/",
-                        params: { redirectRoomId: roomId }
+                        params: { redirectRoomId: roomId, gameType }
                     });
                 }
             } catch {
                 router.replace({
                     pathname: "/",
-                    params: { redirectRoomId: roomId }
+                    params: { redirectRoomId: roomId, gameType }
                 });
             } finally {
                 setIsLoading(false);
@@ -200,8 +200,8 @@ export default function LobbyScreen() {
     const handleShare = async () => {
         try {
             await Share.share({
-                title: activeGameType === "tug" ? "Tug of War Duel" : "Math Duel",
-                message: `Join my ${activeGameType === "tug" ? "Tug of War" : "Math"} Duel! Room code: ${roomId}\nOr tap this link to join: ${shareUrl}`,
+                title: activeGameType === "tug" ? "Math Tug of War Duel" : "Math Duel",
+                message: `Join my ${activeGameType === "tug" ? "Math Tug of War" : "Math"} Duel! Room code: ${roomId}\nOr tap this link to join: ${shareUrl}`,
                 url: shareUrl,
             });
         } catch { }
@@ -240,7 +240,7 @@ export default function LobbyScreen() {
                 </TouchableOpacity>
                 <Animated.View entering={FadeInDown.delay(100).duration(400)} style={{ flex: 1, alignItems: "center", marginLeft: -48 }}>
                     <Text style={styles.headerTitle}>
-                        {activeGameType === "tug" ? "TUG OF WAR LOBBY" : "MATH DUEL LOBBY"}
+                        {activeGameType === "tug" ? "MATH TUG OF WAR LOBBY" : "MATH DUEL LOBBY"}
                     </Text>
                 </Animated.View>
             </View>

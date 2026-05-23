@@ -36,7 +36,7 @@ type ScreenState = "onboarding" | "choose" | "duel-options" | "friends-list";
 
 export default function HomeScreen() {
   const router = useRouter();
-  const { redirectRoomId } = useLocalSearchParams<{ redirectRoomId?: string }>();
+  const { redirectRoomId, gameType: redirectGameType } = useLocalSearchParams<{ redirectRoomId?: string; gameType?: string }>();
   const [isLoaded, setIsLoaded] = useState(false);
   const [profileId, setProfileId] = useState("");
   const [name, setName] = useState("");
@@ -48,6 +48,11 @@ export default function HomeScreen() {
   const [permission, requestPermission] = useCameraPermissions();
   const [selectedGame, setSelectedGame] = useState<"math" | "tug">("math");
 
+  // Game challenge contextual states
+  const [cameFromGameSelection, setCameFromGameSelection] = useState(false);
+  const [challengeTargetUser, setChallengeTargetUser] = useState<any | null>(null);
+  const [showGamePromptModal, setShowGamePromptModal] = useState(false);
+
   // Social & Matchmaking States
   const [selectedUser, setSelectedUser] = useState<any | null>(null);
   const [showUserModal, setShowUserModal] = useState(false);
@@ -55,6 +60,17 @@ export default function HomeScreen() {
   const [myPoolId, setMyPoolId] = useState<string | null>(null);
   const [myPoolRoomId, setMyPoolRoomId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState("");
+
+  useEffect(() => {
+    const handler = setTimeout(() => {
+      setDebouncedSearchQuery(searchQuery);
+    }, 300);
+
+    return () => {
+      clearTimeout(handler);
+    };
+  }, [searchQuery]);
 
   const processedChallenges = useRef<Record<string, boolean>>({});
   const processedPools = useRef<Record<string, boolean>>({});
@@ -119,7 +135,7 @@ export default function HomeScreen() {
         if (redirectRoomId) {
           router.replace({
             pathname: "/lobby/[roomId]",
-            params: { roomId: redirectRoomId, isHost: "false" },
+            params: { roomId: redirectRoomId, isHost: "false", gameType: redirectGameType },
           });
         }
       } catch (err) {
@@ -154,13 +170,13 @@ export default function HomeScreen() {
     return () => clearInterval(interval);
   }, [profileId]);
 
-  // 3. Database Queries: Online Profiles
-  const [onlineThreshold, setOnlineThreshold] = useState(() => Date.now() - 25000);
+  // 3. Database Queries: Online Profiles (Optimized: Updates DB subscription once every 60 seconds to avoid unnecessary reconnects)
+  const [onlineThreshold, setOnlineThreshold] = useState(() => Date.now() - 120000);
 
   useEffect(() => {
     const interval = setInterval(() => {
-      setOnlineThreshold(Date.now() - 25000);
-    }, 5000); // refresh the query threshold every 5 seconds for near real-time updates
+      setOnlineThreshold(Date.now() - 120000);
+    }, 60000);
     return () => clearInterval(interval);
   }, []);
 
@@ -174,15 +190,27 @@ export default function HomeScreen() {
     },
   });
 
+  // Local ticker to check online status (lastActiveAt > now - 25000) every 5 seconds in memory, with zero network calls
+  const [tickerNow, setTickerNow] = useState(Date.now());
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      setTickerNow(Date.now());
+    }, 5000);
+    return () => clearInterval(interval);
+  }, []);
+
   const [onlineProfiles, setOnlineProfiles] = useState<any[]>([]);
 
   useEffect(() => {
     if (onlineData?.profiles) {
       setOnlineProfiles(
-        onlineData.profiles.filter((p: any) => p.id !== profileId)
+        onlineData.profiles.filter(
+          (p: any) => p.id !== profileId && p.lastActiveAt > tickerNow - 25000
+        )
       );
     }
-  }, [onlineData, profileId]);
+  }, [onlineData, profileId, tickerNow]);
 
   // 4. Database Queries: Friendships (Sent and Received)
   const { data: friendshipData } = db.useQuery(
@@ -235,15 +263,16 @@ export default function HomeScreen() {
 
   const incomingChallenge = challengeData?.profiles?.[0]?.receivedChallenges?.[0];
   const activeSentChallenge = challengeData?.profiles?.[0]?.sentChallenges?.[0];
+  const isRecentSentChallenge = activeSentChallenge && (Date.now() - activeSentChallenge.createdAt < 120000);
 
   // Search profiles query
   const { data: searchProfilesData } = db.useQuery(
-    searchQuery.trim()
+    debouncedSearchQuery.trim()
       ? {
           profiles: {
             $: {
               where: {
-                name: { $ilike: `%${searchQuery.trim()}%` },
+                name: { $ilike: `%${debouncedSearchQuery.trim()}%` },
               },
               limit: 20,
             },
@@ -264,7 +293,7 @@ export default function HomeScreen() {
 
       router.push({
         pathname: "/lobby/[roomId]",
-        params: { roomId: activeSentChallenge.roomId, isHost: "true" },
+        params: { roomId: activeSentChallenge.roomId, isHost: "true", gameType: activeSentChallenge.gameType || "math" },
       });
       // Delete challenge record to clear the link
       db.transact([db.tx.challenges[activeSentChallenge.id].delete()]);
@@ -472,9 +501,12 @@ export default function HomeScreen() {
     }
   };
 
-  // Challenge Action
-  const handleChallengeUser = (targetUser: any) => {
+  // Challenge Action execution helper
+  const executeChallenge = (targetUser: any, gameType: "math" | "tug") => {
     setShowUserModal(false);
+    setShowGamePromptModal(false);
+    setChallengeTargetUser(null);
+    
     const challengeRoomId = id().slice(0, 8);
     const cId = id();
 
@@ -484,11 +516,21 @@ export default function HomeScreen() {
           status: "pending",
           roomId: challengeRoomId,
           createdAt: Date.now(),
-          gameType: selectedGame,
+          gameType: gameType,
         })
         .link({ challenger: profileId })
         .link({ challenged: targetUser.id }),
     ]);
+  };
+
+  // Challenge Action
+  const handleChallengeUser = (targetUser: any) => {
+    if (cameFromGameSelection) {
+      executeChallenge(targetUser, selectedGame);
+    } else {
+      setChallengeTargetUser(targetUser);
+      setShowGamePromptModal(true);
+    }
   };
 
   // Accept Challenge
@@ -512,6 +554,13 @@ export default function HomeScreen() {
     db.transact([
       db.tx.challenges[incomingChallenge.id].update({ status: "declined" }),
     ]);
+  };
+
+  // Dismiss/Cancel Outgoing Challenge
+  const handleDismissSentChallenge = () => {
+    if (activeSentChallenge) {
+      db.transact([db.tx.challenges[activeSentChallenge.id].delete()]);
+    }
   };
 
   const getStatusColor = (status?: string) => {
@@ -624,7 +673,10 @@ export default function HomeScreen() {
             </TouchableOpacity>
 
             <TouchableOpacity
-              onPress={() => setScreenState("friends-list")}
+              onPress={() => {
+                setCameFromGameSelection(false);
+                setScreenState("friends-list");
+              }}
               activeOpacity={0.7}
               style={styles.friendsNavBtn}
             >
@@ -640,7 +692,7 @@ export default function HomeScreen() {
 
           {/* Stories Bar (Online Users) */}
           <View style={styles.storiesContainer}>
-            <Text style={styles.storiesTitle}>ONLINE USER STORIES</Text>
+            <Text style={styles.storiesTitle}>ONLINE PLAYERS</Text>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.storiesScroll}>
               {/* Me (First Story) */}
               <TouchableOpacity
@@ -739,7 +791,7 @@ export default function HomeScreen() {
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.cardTag, { backgroundColor: colors.orange }]}>RAPID FIRE</Text>
                     <Text style={styles.cardTitle}>TUG OF WAR</Text>
-                    <Text style={styles.cardSubtitle}>PULL THE ROPE BY ANSWERING FAST</Text>
+                    <Text style={styles.cardSubtitle}>PULL THE ROPE BY SOLVING MATH FASTER</Text>
                   </View>
                   <Text style={{ fontSize: 48 }}>🪢</Text>
                 </View>
@@ -771,7 +823,10 @@ export default function HomeScreen() {
         >
           <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: layout.screenPaddingH, paddingTop: spacing.xl, paddingBottom: spacing.xl }}>
             <TouchableOpacity
-              onPress={() => setScreenState("choose")}
+              onPress={() => {
+                setCameFromGameSelection(false);
+                setScreenState("choose");
+              }}
               style={[styles.backButton, { marginBottom: spacing.md }]}
             >
               <Text style={styles.backButtonText}>← BACK</Text>
@@ -808,7 +863,10 @@ export default function HomeScreen() {
                   <CTAButton
                     label="👥 CHALLENGE FRIEND"
                     color="green"
-                    onPress={() => setScreenState("friends-list")}
+                    onPress={() => {
+                      setCameFromGameSelection(true);
+                      setScreenState("friends-list");
+                    }}
                   />
                   {pendingCount > 0 && (
                     <View style={styles.friendsCardBadge}>
@@ -892,7 +950,13 @@ export default function HomeScreen() {
       {screenState === "friends-list" && (
         <View style={{ flex: 1, paddingHorizontal: layout.screenPaddingH, paddingTop: spacing.xl }}>
           <TouchableOpacity
-            onPress={() => setScreenState("choose")}
+            onPress={() => {
+              if (cameFromGameSelection) {
+                setScreenState("duel-options");
+              } else {
+                setScreenState("choose");
+              }
+            }}
             style={[styles.backButton, { marginBottom: spacing.md }]}
           >
             <Text style={styles.backButtonText}>← BACK</Text>
@@ -933,7 +997,7 @@ export default function HomeScreen() {
 
           <ScrollView contentContainerStyle={{ paddingBottom: spacing.xl }}>
             {/* Search Results */}
-            {searchQuery.trim().length > 0 && (
+            {debouncedSearchQuery.trim().length > 0 && (
               <View style={{ marginBottom: spacing.lg }}>
                 <Text style={styles.sectionHeader}>SEARCH RESULTS ({searchResults.length})</Text>
                 {searchResults.length === 0 ? (
@@ -1079,7 +1143,7 @@ export default function HomeScreen() {
                     <View style={styles.emptyFriendsCard}>
                       <Text style={styles.emptyFriendsText}>NO FRIENDS ADDED YET 👤</Text>
                       <Text style={styles.emptyFriendsSubtext}>
-                        Tap online user stories on the main screen to send friend requests!
+                        Tap online players on the main screen to send friend requests!
                       </Text>
                     </View>
                   ) : (
@@ -1144,14 +1208,55 @@ export default function HomeScreen() {
               <Text style={styles.challengeIcon}>⚔️</Text>
               <Text style={styles.challengeTitle}>DUEL CHALLENGE!</Text>
               <Text style={styles.challengeMsg}>
-                <Text style={{ color: colors.green }}>
+                <Text style={{ color: colors.orange }}>
                   {incomingChallenge.challenger.name}
                 </Text>{" "}
-                HAS CHALLENGED YOU TO A FAST-PACED {incomingChallenge.gameType === "tug" ? "TUG OF WAR" : "MATH"} DUEL!
+                HAS CHALLENGED YOU TO A FAST-PACED {incomingChallenge.gameType === "tug" ? "MATH TUG OF WAR" : "MATH"} DUEL!
               </Text>
               <View style={{ width: "100%", gap: spacing.sm, marginTop: spacing.md }}>
                 <CTAButton label="⚔️ ACCEPT DUEL" color="green" onPress={handleAcceptChallenge} />
                 <CTAButton label="DECLINE" color="orange" variant="outline" onPress={handleDeclineChallenge} />
+              </View>
+            </View>
+          </View>
+        </Modal>
+      )}
+
+      {/* 2b. Outgoing Challenge Status Overlay Banner */}
+      {isRecentSentChallenge && (activeSentChallenge.status === "pending" || activeSentChallenge.status === "declined") && (
+        <Modal visible={true} transparent={true} animationType="slide">
+          <View style={styles.challengeModalContainer}>
+            <View style={[styles.challengeCard, { borderColor: activeSentChallenge.status === "declined" ? colors.wrong : colors.green }]}>
+              <Text style={styles.challengeIcon}>
+                {activeSentChallenge.status === "declined" ? "❌" : "⏳"}
+              </Text>
+              <Text style={styles.challengeTitle}>
+                {activeSentChallenge.status === "declined" ? "CHALLENGE DECLINED" : "CHALLENGE SENT!"}
+              </Text>
+              <Text style={styles.challengeMsg}>
+                {activeSentChallenge.status === "declined" ? (
+                  <>
+                    <Text style={{ color: colors.wrong }}>
+                      {(activeSentChallenge.challenged?.name || "THE PLAYER")}
+                    </Text>{" "}
+                    DECLINED YOUR CHALLENGE.
+                  </>
+                ) : (
+                  <>
+                    WAITING FOR{" "}
+                    <Text style={{ color: colors.orange }}>
+                      {(activeSentChallenge.challenged?.name || "THE PLAYER")}
+                    </Text>{" "}
+                    TO ACCEPT YOUR {activeSentChallenge.gameType === "tug" ? "MATH TUG OF WAR" : "MATH"} CHALLENGE...
+                  </>
+                )}
+              </Text>
+              <View style={{ width: "100%", gap: spacing.sm, marginTop: spacing.md }}>
+                {activeSentChallenge.status === "declined" ? (
+                  <CTAButton label="OK" color="green" onPress={handleDismissSentChallenge} />
+                ) : (
+                  <CTAButton label="CANCEL CHALLENGE" color="orange" variant="outline" onPress={handleDismissSentChallenge} />
+                )}
               </View>
             </View>
           </View>
@@ -1269,6 +1374,70 @@ export default function HomeScreen() {
         </View>
       </Modal>
 
+      {/* 4. Game Selection Prompt Modal */}
+      <Modal
+        visible={showGamePromptModal && challengeTargetUser !== null}
+        transparent={true}
+        animationType="fade"
+        onRequestClose={() => {
+          setShowGamePromptModal(false);
+          setChallengeTargetUser(null);
+        }}
+      >
+        <View style={styles.userModalContainer}>
+          {challengeTargetUser && (
+            <View style={styles.userModalCard}>
+              <Text style={{ fontSize: 48, marginBottom: spacing.sm }}>⚔️</Text>
+              <Text style={[styles.userModalName, { textAlign: "center", marginBottom: spacing.xs }]}>
+                CHALLENGE {challengeTargetUser.name}
+              </Text>
+              <Text style={{ fontFamily: "Anton_400Regular", color: colors.black + "80", fontSize: 14, textAlign: "center", marginBottom: spacing.md }}>
+                SELECT A GAME FOR YOUR DUEL
+              </Text>
+
+              {/* Math Duel Button Card */}
+              <TouchableOpacity
+                onPress={() => executeChallenge(challengeTargetUser, "math")}
+                activeOpacity={0.8}
+                style={[styles.gameSelectCard, { borderColor: colors.purple }]}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.gameSelectTag, { backgroundColor: colors.purple }]}>FAST-PACED</Text>
+                  <Text style={styles.gameSelectTitle}>🧮 MATH DUEL</Text>
+                  <Text style={styles.gameSelectDesc}>OUTSMART RIVAL IN CALCULATION</Text>
+                </View>
+              </TouchableOpacity>
+
+              {/* Tug of War Button Card */}
+              <TouchableOpacity
+                onPress={() => executeChallenge(challengeTargetUser, "tug")}
+                activeOpacity={0.8}
+                style={[styles.gameSelectCard, { borderColor: colors.orange, marginTop: spacing.sm }]}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.gameSelectTag, { backgroundColor: colors.orange }]}>RAPID FIRE</Text>
+                  <Text style={styles.gameSelectTitle}>🪢 TUG OF WAR</Text>
+                  <Text style={styles.gameSelectDesc}>PULL THE ROPE BY SOLVING MATH FASTER</Text>
+                </View>
+              </TouchableOpacity>
+
+              {/* Cancel button */}
+              <View style={{ width: "100%", marginTop: spacing.md }}>
+                <CTAButton
+                  label="CANCEL"
+                  color="black"
+                  variant="outline"
+                  onPress={() => {
+                    setShowGamePromptModal(false);
+                    setChallengeTargetUser(null);
+                  }}
+                />
+              </View>
+            </View>
+          )}
+        </View>
+      </Modal>
+
     </View>
   );
 }
@@ -1281,6 +1450,37 @@ const styles = StyleSheet.create({
     backgroundColor: colors.bgBlack,
     justifyContent: "center",
     alignItems: "center",
+  },
+  gameSelectCard: {
+    width: "100%",
+    backgroundColor: colors.offwhite,
+    borderWidth: 2,
+    borderColor: colors.black,
+    borderRadius: layout.borderRadius.md,
+    padding: spacing.md,
+    marginBottom: spacing.xs,
+  },
+  gameSelectTag: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 10,
+    color: colors.white,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 2,
+    borderRadius: layout.borderRadius.pill,
+    alignSelf: "flex-start",
+    marginBottom: 4,
+    textTransform: "uppercase",
+  },
+  gameSelectTitle: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 20,
+    color: colors.black,
+    marginBottom: 2,
+  },
+  gameSelectDesc: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 11,
+    color: colors.black + "80",
   },
   title: {
     fontFamily: "Anton_400Regular",
