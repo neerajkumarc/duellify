@@ -22,7 +22,10 @@ const _schema = i.schema({
       status: i.string(), // "idle" | "in-lobby" | "in-game"
       avatarColor: i.string(), // "green" | "purple" | "orange" | "yellow" | "blue"
       wins: i.number().optional().indexed(),
-      losses: i.number().optional(),
+      losses: i.number().optional().indexed(),
+      streakCount: i.number().optional().indexed(),
+      lastGamePlayedAt: i.number().optional(),
+      streakDays: i.string().optional(),
     }),
     friendships: i.entity({
       status: i.string(), // "pending" | "accepted"

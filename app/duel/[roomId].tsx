@@ -139,7 +139,7 @@ export default function DuelScreen() {
     const publishStartGame = db.rooms.usePublishTopic(room, "startGame");
 
     // Helper to reset and start a new game (rematch)
-    const handleStartNewGame = useCallback((data: { startedAt: number; rematchCount: number }) => {
+    const handleStartNewGame = useCallback((data: { startedAt: number; rematchCount?: number; gameType?: string }) => {
         // Reset rematch requested presence
         publishPresence({ rematchRequested: false, score: 0, questionsAnswered: 0, pullCount: 0 });
 
@@ -279,23 +279,63 @@ export default function DuelScreen() {
                 tied = score === opponentScore;
             }
 
+            const updates: any = {};
+
             if (!tied) {
                 if (won) {
-                    const currentWins = myProfile.wins || 0;
-                    db.transact([
-                        db.tx.profiles[profileId].update({
-                            wins: currentWins + 1,
-                        }),
-                    ]);
+                    updates.wins = (myProfile.wins || 0) + 1;
                 } else {
-                    const currentLosses = myProfile.losses || 0;
-                    db.transact([
-                        db.tx.profiles[profileId].update({
-                            losses: currentLosses + 1,
-                        }),
-                    ]);
+                    updates.losses = (myProfile.losses || 0) + 1;
                 }
             }
+
+            // --- STREAK UPDATE LOGIC ---
+            const getLocalDateString = () => {
+                const d = new Date();
+                const year = d.getFullYear();
+                const month = String(d.getMonth() + 1).padStart(2, "0");
+                const day = String(d.getDate()).padStart(2, "0");
+                return `${year}-${month}-${day}`;
+            };
+
+            const getYesterdayDateString = () => {
+                const d = new Date();
+                d.setDate(d.getDate() - 1);
+                const year = d.getFullYear();
+                const month = String(d.getMonth() + 1).padStart(2, "0");
+                const day = String(d.getDate()).padStart(2, "0");
+                return `${year}-${month}-${day}`;
+            };
+
+            const todayStr = getLocalDateString();
+            const yesterdayStr = getYesterdayDateString();
+
+            const oldStreakDaysStr = myProfile.streakDays || "";
+            const oldStreakDaysList = oldStreakDaysStr ? oldStreakDaysStr.split(",") : [];
+
+            if (!oldStreakDaysList.includes(todayStr)) {
+                let newStreakCount = 1;
+                if (oldStreakDaysList.includes(yesterdayStr)) {
+                    newStreakCount = (myProfile.streakCount || 0) + 1;
+                }
+                const updatedStreakDaysList = [todayStr, ...oldStreakDaysList]
+                    .filter((v, i, self) => self.indexOf(v) === i)
+                    .slice(0, 100);
+
+                updates.streakCount = newStreakCount;
+                updates.lastGamePlayedAt = Date.now();
+                updates.streakDays = updatedStreakDaysList.join(",");
+
+                // Flag the celebration trigger in AsyncStorage
+                AsyncStorage.setItem("triggerStreakCelebration", "true").catch((err) => {
+                    console.error("Failed to set streak celebration flag", err);
+                });
+            }
+
+            // Transact all changes at once
+            db.transact([
+                db.tx.profiles[profileId].update(updates),
+            ]);
         }
     }, [phase, profileId, statsRecorded, myProfile, score, opponent?.score, gameType, netRopePosition]);
 
@@ -391,6 +431,11 @@ export default function DuelScreen() {
         transform: [{ scale: questionScale.value }],
     }));
 
+    // Safely fallback to FadeInUp if ZoomIn is not defined at runtime (e.g. on web)
+    const zoomInEntering300 = (typeof ZoomIn !== "undefined" && ZoomIn)
+        ? ZoomIn.duration(300)
+        : FadeInUp.duration(300);
+
     // ── COUNTDOWN SCREEN ──
     if (phase === "countdown") {
         return (
@@ -404,7 +449,7 @@ export default function DuelScreen() {
             >
                 <Animated.View
                     key={countdownValue}
-                    entering={ZoomIn.duration(300)}
+                    entering={zoomInEntering300}
                     exiting={FadeOut.duration(200)}
                 >
                     <Text
@@ -468,7 +513,7 @@ export default function DuelScreen() {
                 }}
                 showsVerticalScrollIndicator={false}
             >
-                <Animated.View entering={ZoomIn.duration(300)} style={{ alignItems: "center" }}>
+                <Animated.View entering={zoomInEntering300} style={{ alignItems: "center" }}>
                     <View style={{
                         width: 96,
                         height: 96,
