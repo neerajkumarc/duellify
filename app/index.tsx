@@ -958,6 +958,20 @@ export default function HomeScreen() {
                 </View>
               </View>
             </Animated.View>
+
+            {/* Custom Topic Card */}
+            <Animated.View entering={FadeInDown.delay(225).springify()}>
+              <View style={[styles.card, { backgroundColor: colors.offwhite, opacity: 0.8, marginBottom: 0 }]}>
+                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginBottom: spacing.md }}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.cardTag, { backgroundColor: colors.purple }]}>COMING SOON</Text>
+                    <Text style={styles.cardTitle}>CUSTOM TOPIC</Text>
+                    <Text style={styles.cardSubtitle}>CREATE AND PLAY CUSTOM TRIVIA DUELS</Text>
+                  </View>
+                  <Text style={{ fontSize: 48 }}>🎯</Text>
+                </View>
+              </View>
+            </Animated.View>
           </View>
         </ScrollView>
       )}
