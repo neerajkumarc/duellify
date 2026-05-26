@@ -774,7 +774,7 @@ export default function HomeScreen() {
               >
                 <Text style={{ fontSize: 16 }}>🔥</Text>
                 <Text style={{ fontFamily: "Anton_400Regular", color: colors.white, fontSize: 14 }}>
-                  {myProfile?.streakCount || 0} DAYS
+                  {myProfile?.streakCount || 0} {myProfile?.streakCount === 1 ? "DAY" : "DAYS"}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -1796,7 +1796,7 @@ export default function HomeScreen() {
               </Text>
 
               <Text style={{ fontFamily: "Anton_400Regular", fontSize: 24, color: colors.black, textAlign: "center", marginTop: spacing.sm }}>
-                {myProfile?.streakCount || 1} DAYS IN A ROW
+                {myProfile?.streakCount || 1} {myProfile?.streakCount === 1 ? "DAY" : "DAYS"} IN A ROW
               </Text>
 
               <Text style={{ fontFamily: "Anton_400Regular", fontSize: 13, color: colors.black + "80", textAlign: "center", marginTop: spacing.md, letterSpacing: 0.5 }}>

@@ -736,23 +736,50 @@ export default function DuelScreen() {
             <View style={{ flex: 1, paddingHorizontal: layout.screenPaddingH, paddingTop: spacing.xl }}>
                 
                 {/* Header info */}
-                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: spacing.md }}>
-                    <Animated.View style={[scoreStyle, { flex: 1 }]}>
-                        <Text style={{ fontFamily: "Anton_400Regular", fontSize: 20, color: colors.black }} numberOfLines={1} ellipsizeMode="tail">
-                            {(name || "YOU").toUpperCase()}: {gameType === "tug" ? `${pullCount} PULLS` : score}
-                        </Text>
-                    </Animated.View>
-                    
-                    <View style={{ flex: 1, alignItems: "center" }}>
-                        <Text style={{ fontFamily: "Anton_400Regular", fontSize: 28, color: timeLeft <= 5 ? colors.wrong : colors.black }}>
-                            {gameType === "tug" ? "🪢 TUG" : timeLeft}
-                        </Text>
+                <View style={{ marginBottom: spacing.md }}>
+                    {/* Points & Timer Row */}
+                    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                        <Animated.View style={[scoreStyle, { flex: 1 }]}>
+                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 40, color: colors.black, lineHeight: 40 }}>
+                                {gameType === "tug" ? pullCount : score}
+                            </Text>
+                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 10, color: colors.black + "60", marginTop: -2 }}>
+                                {gameType === "tug" ? "PULLS" : "POINTS"}
+                            </Text>
+                        </Animated.View>
+                        
+                        <View style={{ flex: 1, alignItems: "center" }}>
+                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 28, color: timeLeft <= 5 ? colors.wrong : colors.black, lineHeight: 28 }}>
+                                {gameType === "tug" ? "🪢 TUG" : timeLeft}
+                            </Text>
+                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 10, color: colors.black + "60", marginTop: -2 }}>
+                                {gameType === "tug" ? "MODE" : "TIME LEFT"}
+                            </Text>
+                        </View>
+                        
+                        <View style={{ flex: 1, alignItems: "flex-end" }}>
+                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 40, color: colors.black, lineHeight: 40 }}>
+                                {gameType === "tug" ? opponentPullCount : (opponent?.score ?? 0)}
+                            </Text>
+                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 10, color: colors.black + "60", marginTop: -2 }}>
+                                {gameType === "tug" ? "PULLS" : "POINTS"}
+                            </Text>
+                        </View>
                     </View>
-                    
-                    <View style={{ flex: 1, alignItems: "flex-end" }}>
-                        <Text style={{ fontFamily: "Anton_400Regular", fontSize: 20, color: colors.black }} numberOfLines={1} ellipsizeMode="tail">
-                            {(opponent?.name || "OPPONENT").toUpperCase()}: {gameType === "tug" ? `${opponentPullCount} PULLS` : (opponent?.score ?? 0)}
-                        </Text>
+
+                    {/* Names Row (Fully Visible, Wraps to 2 lines instead of truncating) */}
+                    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginTop: spacing.xs }}>
+                        <View style={{ flex: 1.2 }}>
+                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 13, color: colors.black }} numberOfLines={2}>
+                                {(name || "YOU").toUpperCase()}
+                            </Text>
+                        </View>
+                        <View style={{ flex: 0.6 }} />
+                        <View style={{ flex: 1.2, alignItems: "flex-end" }}>
+                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 13, color: colors.black, textAlign: "right" }} numberOfLines={2}>
+                                {(opponent?.name || "OPPONENT").toUpperCase()}
+                            </Text>
+                        </View>
                     </View>
                 </View>
 
