@@ -72,6 +72,7 @@ export default function HomeScreen() {
   const [leaderboardLimit, setLeaderboardLimit] = useState(20);
   const [onlineLimit, setOnlineLimit] = useState(20);
   const [showStreakCelebration, setShowStreakCelebration] = useState(false);
+  const [showWelcomeModal, setShowWelcomeModal] = useState(false);
 
   useEffect(() => {
     if (screenState === "leaderboard") {
@@ -145,38 +146,48 @@ export default function HomeScreen() {
         let storedColor = await AsyncStorage.getItem("avatarColor");
 
         if (!storedProfileId) {
-          storedProfileId = id();
-          await AsyncStorage.setItem("profileId", storedProfileId);
-        }
-        if (!storedName) {
-          storedName = generateRandomUsername();
-          await AsyncStorage.setItem("userName", storedName);
-        }
-        if (!storedColor) {
+          // New visitor: generate in-memory profile and show welcome wizard to prevent db bloat/DDOS bloating
+          const tempProfileId = id();
+          const tempName = generateRandomUsername();
           const colorsList = ["green", "purple", "orange", "yellow", "blue"];
-          storedColor = colorsList[Math.floor(Math.random() * colorsList.length)];
-          await AsyncStorage.setItem("avatarColor", storedColor);
-        }
+          const tempColor = colorsList[Math.floor(Math.random() * colorsList.length)];
 
-        setProfileId(storedProfileId);
-        setName(storedName);
-        setAvatarColor(storedColor);
+          setProfileId(tempProfileId);
+          setName(tempName);
+          setAvatarColor(tempColor);
+          setShowWelcomeModal(true);
+        } else {
+          // Existing user: sync heartbeat normally
+          if (!storedName) {
+            storedName = generateRandomUsername();
+            await AsyncStorage.setItem("userName", storedName);
+          }
+          if (!storedColor) {
+            const colorsList = ["green", "purple", "orange", "yellow", "blue"];
+            storedColor = colorsList[Math.floor(Math.random() * colorsList.length)];
+            await AsyncStorage.setItem("avatarColor", storedColor);
+          }
 
-        // Sync to database
-        db.transact([
-          db.tx.profiles[storedProfileId].update({
-            name: storedName,
-            lastActiveAt: Date.now(),
-            status: "idle",
-            avatarColor: storedColor,
-          }),
-        ]);
+          setProfileId(storedProfileId);
+          setName(storedName);
+          setAvatarColor(storedColor);
 
-        if (redirectRoomId) {
-          router.replace({
-            pathname: "/lobby/[roomId]",
-            params: { roomId: redirectRoomId, isHost: "false", gameType: redirectGameType },
-          });
+          // Sync to database
+          db.transact([
+            db.tx.profiles[storedProfileId].update({
+              name: storedName,
+              lastActiveAt: Date.now(),
+              status: "idle",
+              avatarColor: storedColor,
+            }),
+          ]);
+
+          if (redirectRoomId) {
+            router.replace({
+              pathname: "/lobby/[roomId]",
+              params: { roomId: redirectRoomId, isHost: "false", gameType: redirectGameType },
+            });
+          }
         }
       } catch (err) {
         console.error("Error loading profile", err);
@@ -189,7 +200,7 @@ export default function HomeScreen() {
 
   // 2. Active Heartbeat (Every 10 seconds updates status & active timestamp)
   useEffect(() => {
-    if (!profileId) return;
+    if (!profileId || showWelcomeModal) return;
 
     // First heartbeat on mount
     db.transact([
@@ -208,7 +219,7 @@ export default function HomeScreen() {
     }, 10000);
 
     return () => clearInterval(interval);
-  }, [profileId]);
+  }, [profileId, showWelcomeModal, screenState]);
 
   // 3. Database Queries: Online Profiles (Optimized: Updates DB subscription once every 60 seconds to avoid unnecessary reconnects)
   const [onlineThreshold, setOnlineThreshold] = useState(() => Date.now() - 120000);
@@ -436,6 +447,37 @@ export default function HomeScreen() {
       setScreenState("choose");
     } catch (err) {
       console.error(err);
+    }
+  };
+
+  // Welcome profile confirmation
+  const handleCreateProfile = async () => {
+    if (!name.trim() || !profileId) return;
+    try {
+      await AsyncStorage.setItem("profileId", profileId);
+      await AsyncStorage.setItem("userName", name.trim());
+      await AsyncStorage.setItem("avatarColor", avatarColor);
+
+      // Create profile in database atomically
+      db.transact([
+        db.tx.profiles[profileId].update({
+          name: name.trim(),
+          lastActiveAt: Date.now(),
+          status: "idle",
+          avatarColor: avatarColor,
+        }),
+      ]);
+
+      setShowWelcomeModal(false);
+
+      if (redirectRoomId) {
+        router.replace({
+          pathname: "/lobby/[roomId]",
+          params: { roomId: redirectRoomId, isHost: "false", gameType: redirectGameType },
+        });
+      }
+    } catch (err) {
+      console.error("Error creating profile", err);
     }
   };
 
@@ -1890,6 +1932,111 @@ export default function HomeScreen() {
                 <Text style={{ fontFamily: "Anton_400Regular", fontSize: 10, color: colors.wrong, textAlign: "center", textTransform: "uppercase" }}>
                   WAITING FOR NETWORK RECONNECTION...
                 </Text>
+              </View>
+            </Animated.View>
+          </View>
+        </Modal>
+      )}
+
+      {/* ── WELCOME & DEFAULT PROFILE CREATION MODAL ── */}
+      {showWelcomeModal && (
+        <Modal visible={true} transparent={true} animationType="fade">
+          <View
+            style={{
+              flex: 1,
+              backgroundColor: "rgba(10, 10, 10, 0.98)",
+              justifyContent: "center",
+              alignItems: "center",
+              paddingHorizontal: layout.screenPaddingH,
+            }}
+          >
+            <Animated.View
+              entering={zoomInAnimation}
+              style={{
+                backgroundColor: colors.white,
+                borderRadius: layout.borderRadius.xl,
+                padding: spacing.xl,
+                alignItems: "center",
+                width: "100%",
+                maxWidth: 360,
+              }}
+            >
+              <Image
+                source={require("../assets/images/logo.png")}
+                style={{ width: 90, height: 90, marginBottom: spacing.sm }}
+                resizeMode="contain"
+              />
+              
+              <Text style={{ fontFamily: "Anton_400Regular", fontSize: 36, color: colors.orange, textAlign: "center", lineHeight: 36 }}>
+                WELCOME HERO!
+              </Text>
+              
+              <Text style={{ fontFamily: "Anton_400Regular", fontSize: 13, color: colors.black + "B0", textAlign: "center", marginTop: spacing.xs, textTransform: "uppercase" }}>
+                Ready to enter the Duellify Arena?
+              </Text>
+
+              {/* Default Profile Preview Card (Horizontal Layout to prevent high vertical stretch) */}
+              <View style={{
+                marginVertical: spacing.lg,
+                padding: spacing.md,
+                backgroundColor: colors.black,
+                borderRadius: layout.borderRadius.md,
+                borderWidth: 2,
+                borderColor: colors.orange,
+                flexDirection: "row",
+                alignItems: "center",
+                alignSelf: "stretch",
+                gap: spacing.md,
+              }}>
+                {/* Left Column: Avatar Initial */}
+                <View style={[
+                  styles.avatar,
+                  {
+                    width: 60,
+                    height: 60,
+                    borderRadius: 30,
+                    backgroundColor: colors[avatarColor as keyof typeof colors] || colors.orange,
+                  }
+                ]}>
+                  <Text style={[styles.avatarText, { fontSize: 28 }]}>
+                    {name ? name.charAt(0).toUpperCase() : "?"}
+                  </Text>
+                </View>
+
+                {/* Right Column: Title + Edit Nickname TextInput */}
+                <View style={{ flex: 1, alignItems: "flex-start" }}>
+                  <Text style={{ fontFamily: "Anton_400Regular", fontSize: 10, color: colors.white + "80", marginBottom: 4, textTransform: "uppercase" }}>
+                    YOUR NICKNAME 🛡️
+                  </Text>
+                  <TextInput
+                    value={name}
+                    onChangeText={setName}
+                    maxLength={15}
+                    placeholder="CHOOSE A NICKNAME"
+                    placeholderTextColor={colors.white + "40"}
+                    style={{
+                      backgroundColor: colors.white + "12",
+                      borderWidth: 1.5,
+                      borderColor: colors.white + "20",
+                      borderRadius: 8,
+                      paddingHorizontal: spacing.sm,
+                      paddingVertical: 8,
+                      fontSize: 15,
+                      fontFamily: "Anton_400Regular",
+                      color: colors.white,
+                      width: "100%",
+                    }}
+                  />
+                </View>
+              </View>
+
+              <View style={{ width: "100%" }}>
+                <CTAButton
+                  label="CONTINUE & PLAY ⚔️"
+                  color="orange"
+                  disabled={!name.trim()}
+                  onPress={handleCreateProfile}
+                />
               </View>
             </Animated.View>
           </View>
