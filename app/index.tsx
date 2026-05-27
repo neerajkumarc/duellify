@@ -11,6 +11,7 @@ import {
   ActivityIndicator,
   ScrollView,
   useWindowDimensions,
+  Image,
 } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { id } from "@instantdb/react-native";
@@ -659,7 +660,12 @@ export default function HomeScreen() {
 
   if (!isLoaded) {
     return (
-      <View style={styles.loadingContainer}>
+      <View style={[styles.loadingContainer, { gap: spacing.lg }]}>
+        <Image
+          source={require("../assets/images/logo.png")}
+          style={{ width: 140, height: 140 }}
+          resizeMode="contain"
+        />
         <ActivityIndicator size="large" color={colors.green} />
       </View>
     );
@@ -685,7 +691,11 @@ export default function HomeScreen() {
               entering={FadeInDown.delay(100).springify()}
               style={{ marginBottom: spacing.xxl, alignItems: "center" }}
             >
-              <Text style={{ fontSize: 72, marginBottom: spacing.md }}>🛡️</Text>
+              <Image
+                source={require("../assets/images/logo.png")}
+                style={{ width: 100, height: 100, marginBottom: spacing.md }}
+                resizeMode="contain"
+              />
               <Text style={[styles.title, { color: colors.white }]}>EDIT YOUR</Text>
               <Text style={[styles.title, { color: colors.green, fontSize: 80, lineHeight: 80 }]}>
                 PROFILE
@@ -888,17 +898,30 @@ export default function HomeScreen() {
             </ScrollView>
           </View>
 
-          {/* Title */}
+          {/* Redesigned Title Header with Custom Logo */}
           <Animated.View
             entering={FadeInDown.delay(100).springify()}
-            style={{ marginBottom: spacing.md, paddingHorizontal: layout.screenPaddingH }}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: spacing.md,
+              marginBottom: spacing.md,
+              paddingHorizontal: layout.screenPaddingH,
+            }}
           >
-            <Text style={[styles.title, { color: colors.white, fontSize: 36, lineHeight: 36, textAlign: "left" }]}>
-              CHOOSE YOUR
-            </Text>
-            <Text style={[styles.title, { color: colors.green, fontSize: 48, lineHeight: 48, textAlign: "left" }]}>
-              DUEL ⚔️
-            </Text>
+            <Image
+              source={require("../assets/images/logo.png")}
+              style={{ width: 68, height: 68 }}
+              resizeMode="contain"
+            />
+            <View>
+              <Text style={[styles.title, { color: colors.white, fontSize: 32, lineHeight: 32, textAlign: "left" }]}>
+                CHOOSE YOUR
+              </Text>
+              <Text style={[styles.title, { color: colors.green, fontSize: 44, lineHeight: 44, textAlign: "left" }]}>
+                DUEL
+              </Text>
+            </View>
           </Animated.View>
 
           {/* Game cards */}
