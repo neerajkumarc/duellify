@@ -1,0 +1,326 @@
+import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet } from "react-native";
+import Animated, { FadeIn } from "react-native-reanimated";
+import { colors, layout, spacing } from "../../constants/theme";
+
+interface LeaderboardScreenProps {
+  visible: boolean;
+  leaderboardData: any;
+  leaderboardLimit: number;
+  setLeaderboardLimit: (updater: number | ((prev: number) => number)) => void;
+  profileId: string;
+  myProfile: any;
+  setSelectedUser: (user: any) => void;
+  setShowUserModal: (val: boolean) => void;
+  handleChallengeUser: (targetUser: any) => void;
+  setScreenState: any;
+}
+
+export function LeaderboardScreen({
+  visible,
+  leaderboardData,
+  leaderboardLimit,
+  setLeaderboardLimit,
+  profileId,
+  myProfile,
+  setSelectedUser,
+  setShowUserModal,
+  handleChallengeUser,
+  setScreenState,
+}: LeaderboardScreenProps) {
+  if (!visible) return null;
+
+  return (
+    <View style={{ flex: 1, paddingHorizontal: layout.screenPaddingH, paddingTop: spacing.xl }}>
+      {/* Back Button */}
+      <TouchableOpacity
+        onPress={() => setScreenState("choose")}
+        activeOpacity={0.7}
+        style={[styles.backButton, { marginBottom: spacing.md }]}
+      >
+        <Text style={styles.backButtonText}>← BACK</Text>
+      </TouchableOpacity>
+
+      {/* Title */}
+      <Animated.View entering={FadeIn.springify()} style={{ marginBottom: spacing.md }}>
+        <Text style={[styles.title, { color: colors.white, fontSize: 36, lineHeight: 36 }]}>
+          GLOBAL
+        </Text>
+        <Text style={[styles.title, { color: colors.yellow, fontSize: 48, lineHeight: 48 }]}>
+          RANKINGS 🏆
+        </Text>
+      </Animated.View>
+
+      {/* Leaderboard ScrollView List */}
+      <ScrollView
+        style={{ flex: 1, backgroundColor: colors.bgBlack }}
+        contentContainerStyle={{ paddingBottom: spacing.xl }}
+        showsVerticalScrollIndicator={false}
+        scrollEventThrottle={400}
+        onScroll={({ nativeEvent }) => {
+          const { layoutMeasurement, contentOffset, contentSize } = nativeEvent;
+          const paddingToBottom = 100;
+          const isCloseToBottom = layoutMeasurement.height + contentOffset.y >= contentSize.height - paddingToBottom;
+          if (isCloseToBottom) {
+            const currentCount = leaderboardData?.profiles?.length || 0;
+            if (currentCount >= leaderboardLimit) {
+              setLeaderboardLimit((prev) => prev + 20);
+            }
+          }
+        }}
+      >
+        {(() => {
+          const queriedList = leaderboardData?.profiles || [];
+          if (queriedList.length === 0 && !myProfile) {
+            return (
+              <View style={[styles.emptyFriendsCard, { marginTop: spacing.xl }]}>
+                <Text style={styles.emptyFriendsText}>LOADING LEADERBOARD... ⏳</Text>
+              </View>
+            );
+          }
+
+          // Build our list of players
+          const playersList = [...queriedList];
+          const isMeInList = playersList.some((p: any) => p.id === profileId);
+          if (myProfile && !isMeInList) {
+            playersList.push(myProfile);
+          }
+
+          if (playersList.length === 0) {
+            return (
+              <View style={[styles.emptyFriendsCard, { marginTop: spacing.xl }]}>
+                <Text style={styles.emptyFriendsText}>NO ACTIVE PLAYERS 🛡️</Text>
+              </View>
+            );
+          }
+
+          const currentCount = queriedList.length;
+          const hasMore = currentCount >= leaderboardLimit;
+
+          return (
+            <View style={{ gap: spacing.sm }}>
+              {playersList.map((player: any, index: number) => {
+                const isMe = player.id === profileId;
+                const rank = index + 1;
+
+                // Podium Emojis/Badges
+                let rankBadge = `#${rank}`;
+                let isTopThree = false;
+
+                if (rank === 1) {
+                  rankBadge = "🥇";
+                  isTopThree = true;
+                } else if (rank === 2) {
+                  rankBadge = "🥈";
+                  isTopThree = true;
+                } else if (rank === 3) {
+                  rankBadge = "🥉";
+                  isTopThree = true;
+                }
+
+                // Calculate Win Rate
+                const totalMatches = (player.wins || 0) + (player.losses || 0);
+                const winRate = totalMatches > 0
+                  ? Math.round(((player.wins || 0) / totalMatches) * 100)
+                  : 0;
+
+                return (
+                  <TouchableOpacity
+                    key={player.id}
+                    onPress={() => {
+                      setSelectedUser(player);
+                      setShowUserModal(true);
+                    }}
+                    activeOpacity={0.8}
+                    style={[
+                      styles.friendCard,
+                      {
+                        backgroundColor: colors.white,
+                        borderColor: isMe ? colors.green : colors.black,
+                        borderWidth: isMe ? 4 : layout.cardBorderWidth,
+                        shadowColor: isMe ? colors.green : colors.black,
+                      }
+                    ]}
+                  >
+                    {/* Rank Badge */}
+                    <View style={{
+                      width: 44,
+                      height: 44,
+                      borderRadius: 22,
+                      backgroundColor: isTopThree ? colors.offwhite : colors.black,
+                      borderWidth: 2,
+                      borderColor: colors.black,
+                      justifyContent: "center",
+                      alignItems: "center",
+                      marginRight: spacing.xs,
+                    }}>
+                      <Text style={{
+                        fontFamily: "Anton_400Regular",
+                        fontSize: isTopThree ? 24 : 14,
+                        color: isTopThree ? colors.black : colors.white,
+                      }}>
+                        {rankBadge}
+                      </Text>
+                    </View>
+
+                    {/* Player Avatar */}
+                    <View style={[
+                      styles.friendAvatar,
+                      { backgroundColor: colors[player.avatarColor as keyof typeof colors] || colors.purple }
+                    ]}>
+                      <Text style={styles.friendAvatarText}>
+                        {player.name.charAt(0).toUpperCase()}
+                      </Text>
+                    </View>
+
+                    {/* Player Name and Stats */}
+                    <View style={{ flex: 1 }}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                        <Text style={[styles.friendName, { color: colors.black }]} numberOfLines={1}>
+                          {player.name}
+                        </Text>
+                        {isMe && (
+                          <View style={[styles.youBadge, { backgroundColor: colors.green }]}>
+                            <Text style={[styles.youBadgeText, { color: colors.black }]}>YOU</Text>
+                          </View>
+                        )}
+                      </View>
+                      <Text style={[styles.friendStatusText, { color: colors.black + "80" }]}>
+                        {player.wins || 0} WINS - {player.losses || 0} LOSSES {totalMatches > 0 && `(${winRate}% WR)`}
+                      </Text>
+                    </View>
+
+                    {/* Quick Challenge Action (if not me) */}
+                    {!isMe && (
+                      <TouchableOpacity
+                        onPress={() => handleChallengeUser(player)}
+                        style={[styles.friendCardBtnChallenge, { backgroundColor: colors.orange }]}
+                      >
+                        <Text style={styles.friendChallengeBtnText}>⚔️ DUEL</Text>
+                      </TouchableOpacity>
+                    )}
+                  </TouchableOpacity>
+                );
+              })}
+
+              {/* Infinite Scroll Footer */}
+              {hasMore ? (
+                <View style={{ paddingVertical: spacing.md, alignItems: "center" }}>
+                  <ActivityIndicator size="small" color={colors.yellow} />
+                  <Text style={{ fontFamily: "Anton_400Regular", color: colors.white + "60", fontSize: 12, marginTop: spacing.xs }}>
+                    SCROLL FOR MORE 🏆
+                  </Text>
+                </View>
+              ) : (
+                <View style={{ paddingVertical: spacing.md, alignItems: "center" }}>
+                  <Text style={{ fontFamily: "Anton_400Regular", color: colors.white + "40", fontSize: 12 }}>
+                    END OF LEADERBOARD 🛡️
+                  </Text>
+                </View>
+              )}
+            </View>
+          );
+        })()}
+      </ScrollView>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  backButton: {
+    alignSelf: "flex-start",
+    paddingVertical: spacing.xs,
+    paddingHorizontal: spacing.sm,
+    backgroundColor: colors.white,
+    borderWidth: layout.cardBorderWidth,
+    borderColor: colors.black,
+    borderRadius: layout.borderRadius.pill,
+  },
+  backButtonText: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 16,
+    color: colors.black,
+  },
+  title: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 64,
+    lineHeight: 64,
+    textAlign: "center",
+    textTransform: "uppercase",
+  },
+  friendCard: {
+    borderRadius: layout.borderRadius.md,
+    padding: spacing.md,
+    flexDirection: "row",
+    alignItems: "center",
+    borderWidth: layout.cardBorderWidth,
+    borderColor: colors.black,
+    gap: 12,
+    marginBottom: spacing.xs,
+    shadowColor: colors.black,
+    shadowOffset: { width: 3, height: 3 },
+    shadowOpacity: 1,
+    shadowRadius: 0,
+    elevation: 3,
+  },
+  friendAvatar: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: colors.green,
+    borderWidth: 2,
+    borderColor: colors.black,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  friendAvatarText: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 24,
+    color: colors.black,
+  },
+  friendName: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 20,
+    color: colors.black,
+  },
+  friendStatusText: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 12,
+    color: colors.black + "80",
+  },
+  friendCardBtnChallenge: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+    borderRadius: layout.borderRadius.pill,
+    borderWidth: 2,
+    borderColor: colors.black,
+  },
+  friendChallengeBtnText: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 14,
+    color: colors.white,
+  },
+  emptyFriendsCard: {
+    backgroundColor: colors.black,
+    borderWidth: layout.cardBorderWidth,
+    borderColor: colors.white + "20",
+    borderRadius: layout.borderRadius.xl,
+    padding: spacing.xl,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  emptyFriendsText: {
+    fontFamily: "Anton_400Regular",
+    color: colors.white,
+    fontSize: 20,
+    marginBottom: spacing.xs,
+  },
+  youBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 4,
+  },
+  youBadgeText: {
+    fontFamily: "Anton_400Regular",
+    fontSize: 9,
+  },
+});
