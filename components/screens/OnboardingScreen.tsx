@@ -14,6 +14,7 @@ interface OnboardingScreenProps {
   setShowColorDropdown: (val: boolean) => void;
   handleSaveName: () => void;
   setScreenState: any;
+  isUsernameTaken?: boolean;
 }
 
 export function OnboardingScreen({
@@ -27,6 +28,7 @@ export function OnboardingScreen({
   setShowColorDropdown,
   handleSaveName,
   setScreenState,
+  isUsernameTaken,
 }: OnboardingScreenProps) {
   if (!visible) return null;
 
@@ -187,6 +189,11 @@ export function OnboardingScreen({
                 maxLength={15}
                 style={[styles.input, { marginBottom: 0, height: 50 }]}
               />
+              {isUsernameTaken && (
+                <Text style={{ fontFamily: "Anton_400Regular", fontSize: 11, color: colors.wrong, marginTop: 6, textTransform: "uppercase" }}>
+                  ⚠️ USERNAME ALREADY TAKEN
+                </Text>
+              )}
             </View>
 
             {/* Right Column: Color Dropdown Select */}
@@ -281,7 +288,7 @@ export function OnboardingScreen({
           <CTAButton
             label="SAVE CHANGES 💾"
             color="green"
-            disabled={!name.trim()}
+            disabled={!name.trim() || isUsernameTaken}
             onPress={handleSaveName}
           />
           <CTAButton

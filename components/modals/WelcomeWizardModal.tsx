@@ -10,6 +10,7 @@ interface WelcomeWizardModalProps {
   avatarColor: string;
   zoomInAnimation: any;
   onContinue: () => void;
+  isUsernameTaken?: boolean;
 }
 
 export function WelcomeWizardModal({
@@ -19,6 +20,7 @@ export function WelcomeWizardModal({
   avatarColor,
   zoomInAnimation,
   onContinue,
+  isUsernameTaken,
 }: WelcomeWizardModalProps) {
   if (!visible) return null;
 
@@ -110,6 +112,11 @@ export function WelcomeWizardModal({
                   width: "100%",
                 }}
               />
+              {isUsernameTaken && (
+                <Text style={{ fontFamily: "Anton_400Regular", fontSize: 11, color: colors.wrong, marginTop: 4, textTransform: "uppercase" }}>
+                  ⚠️ NICKNAME ALREADY TAKEN
+                </Text>
+              )}
             </View>
           </View>
 
@@ -117,7 +124,7 @@ export function WelcomeWizardModal({
             <CTAButton
               label="CONTINUE & PLAY ⚔️"
               color="orange"
-              disabled={!name.trim()}
+              disabled={!name.trim() || isUsernameTaken}
               onPress={onContinue}
             />
           </View>

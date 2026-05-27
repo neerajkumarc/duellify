@@ -68,7 +68,13 @@ export default function HomeScreen() {
   const [isLoaded, setIsLoaded] = useState(false);
   const [profileId, setProfileId] = useState("");
   const [name, setName] = useState("");
+  const [debouncedName, setDebouncedName] = useState("");
   const [avatarColor, setAvatarColor] = useState("green");
+  
+  const handleNameChange = (val: string) => {
+    setName(val);
+    setIsNameEdited(true);
+  };
   const [joinCode, setJoinCode] = useState("");
   const [screenState, setScreenState] = useState<ScreenState>("choose");
   const [showScanner, setShowScanner] = useState(false);
@@ -94,6 +100,11 @@ export default function HomeScreen() {
   const [showStreakCelebration, setShowStreakCelebration] = useState(false);
   const [showWelcomeModal, setShowWelcomeModal] = useState(false);
   const [showColorDropdown, setShowColorDropdown] = useState(false);
+  const [isNameEdited, setIsNameEdited] = useState(false);
+
+  useEffect(() => {
+    setIsNameEdited(false);
+  }, [screenState, showWelcomeModal]);
 
   useEffect(() => {
     if (screenState === "leaderboard") {
@@ -133,6 +144,16 @@ export default function HomeScreen() {
       clearTimeout(handler);
     };
   }, [searchQuery]);
+
+  useEffect(() => {
+    const handler = setTimeout(() => {
+      setDebouncedName(name);
+    }, 300);
+
+    return () => {
+      clearTimeout(handler);
+    };
+  }, [name]);
 
   const processedChallenges = useRef<Record<string, boolean>>({});
   const processedPools = useRef<Record<string, boolean>>({});
@@ -310,6 +331,31 @@ export default function HomeScreen() {
   const receivedFriendships = myProfile?.receivedFriendships || [];
   const pendingCount = receivedFriendships.filter((f: any) => f.status === "pending").length;
 
+  // 4c. Active query to check username uniqueness reactively (debounced to avoid heavy database query churn)
+  const nameToCheck = debouncedName.trim();
+  const { data: nameCheckData } = db.useQuery(
+    nameToCheck.length >= 3
+      ? {
+          profiles: {
+            $: {
+              where: { name: { $ilike: nameToCheck } },
+            },
+          },
+        }
+      : null
+  );
+
+  const isUsernameTaken = !!(
+    isNameEdited &&
+    nameToCheck.length >= 3 &&
+    name.trim().toLowerCase() === nameToCheck.toLowerCase() &&
+    name.trim().toLowerCase() !== myProfile?.name?.trim().toLowerCase() &&
+    nameCheckData?.profiles &&
+    nameCheckData.profiles.some(
+      (p) => p.name.toLowerCase() === nameToCheck.toLowerCase() && p.id !== profileId
+    )
+  );
+
   // 4b. Initialize wins/losses to 0 if not present to ensure profile is indexed for leaderboard
   useEffect(() => {
     if (myProfile && profileId) {
@@ -468,6 +514,7 @@ export default function HomeScreen() {
         ]);
       }
       setScreenState("choose");
+      setIsNameEdited(false);
     } catch (err) {
       console.error(err);
     }
@@ -494,6 +541,7 @@ export default function HomeScreen() {
       ]);
 
       setShowWelcomeModal(false);
+      setIsNameEdited(false);
 
       if (redirectRoomId) {
         router.replace({
@@ -749,11 +797,10 @@ export default function HomeScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.bgBlack }}>
 
-      {/* 1. Main Screens */}
       <OnboardingScreen
         visible={screenState === "onboarding"}
         name={name}
-        setName={setName}
+        setName={handleNameChange}
         avatarColor={avatarColor}
         setAvatarColor={setAvatarColor}
         myProfile={myProfile}
@@ -761,6 +808,7 @@ export default function HomeScreen() {
         setShowColorDropdown={setShowColorDropdown}
         handleSaveName={handleSaveName}
         setScreenState={setScreenState}
+        isUsernameTaken={isUsernameTaken}
       />
 
       <ChooseScreen
@@ -836,10 +884,11 @@ export default function HomeScreen() {
       <WelcomeWizardModal
         visible={showWelcomeModal}
         name={name}
-        setName={setName}
+        setName={handleNameChange}
         avatarColor={avatarColor}
         zoomInAnimation={zoomInAnimation}
         onContinue={handleCreateProfile}
+        isUsernameTaken={isUsernameTaken}
       />
 
       <StreakCelebrationModal
