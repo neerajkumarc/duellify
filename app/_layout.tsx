@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import {
   DarkTheme,
   ThemeProvider,
@@ -28,6 +29,21 @@ export default function RootLayout() {
     Anton_400Regular,
   });
 
+  useEffect(() => {
+    if (Platform.OS === "web" && "serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker
+          .register("/sw.js")
+          .then((registration) => {
+            console.log("Service Worker registered with scope:", registration.scope);
+          })
+          .catch((error) => {
+            console.error("Service Worker registration failed:", error);
+          });
+      });
+    }
+  }, []);
+
   if (!loaded) {
     return null;
   }
@@ -42,6 +58,8 @@ export default function RootLayout() {
         <meta property="og:description" content="Duel your friends in real-time fast-paced math battles and tug of war challenges." />
         <meta name="twitter:card" content="summary_large_image" />
         <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>⚔️</text></svg>" />
+        <link rel="manifest" href="/manifest.json" />
+        <meta name="theme-color" content="#0a0a0a" />
       </Head>
       <View style={styles.outerContainer}>
         <View style={styles.innerContainer}>

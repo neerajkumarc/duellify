@@ -30,6 +30,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { useNetInfo } from "@react-native-community/netinfo";
 import { db } from "@/lib/db";
 import { generateRandomUsername } from "@/lib/username";
 import { colors, layout, spacing } from "../constants/theme";
@@ -39,6 +40,8 @@ type ScreenState = "onboarding" | "choose" | "duel-options" | "friends-list" | "
 
 export default function HomeScreen() {
   const router = useRouter();
+  const netInfo = useNetInfo();
+  const isConnected = netInfo.isConnected !== false;
   const { width: windowWidth } = useWindowDimensions();
   const isMobile = windowWidth < 600;
   const { redirectRoomId, gameType: redirectGameType } = useLocalSearchParams<{ redirectRoomId?: string; gameType?: string }>();
@@ -1832,6 +1835,61 @@ export default function HomeScreen() {
                   color="orange"
                   onPress={() => setShowStreakCelebration(false)}
                 />
+              </View>
+            </Animated.View>
+          </View>
+        </Modal>
+      )}
+
+      {/* Offline Warning Modal */}
+      {!isConnected && (
+        <Modal visible={true} transparent={true} animationType="fade">
+          <View
+            style={{
+              flex: 1,
+              backgroundColor: "rgba(10, 10, 10, 0.96)",
+              justifyContent: "center",
+              alignItems: "center",
+              paddingHorizontal: layout.screenPaddingH,
+            }}
+          >
+            <Animated.View
+              entering={zoomInAnimation}
+              style={{
+                backgroundColor: colors.white,
+                borderRadius: layout.borderRadius.xl,
+                borderWidth: 4,
+                borderColor: colors.wrong,
+                padding: spacing.xl,
+                alignItems: "center",
+                width: "100%",
+                maxWidth: 340,
+                shadowColor: colors.wrong,
+                shadowOffset: { width: 0, height: 0 },
+                shadowOpacity: 1,
+                shadowRadius: 20,
+                elevation: 10,
+              }}
+            >
+              <Text style={{ fontSize: 100, marginBottom: spacing.md, lineHeight: 100 }}>📶</Text>
+              
+              <Text style={{ fontFamily: "Anton_400Regular", fontSize: 36, color: colors.wrong, textAlign: "center", lineHeight: 36 }}>
+                CONNECTION LOST
+              </Text>
+              
+              <Text style={{ fontFamily: "Anton_400Regular", fontSize: 14, color: colors.black, textAlign: "center", marginTop: spacing.md, lineHeight: 18, letterSpacing: 0.5 }}>
+                DUELLIFY IS A REAL-TIME MULTIPLAYER DUELING ARENA. AN ACTIVE INTERNET CONNECTION IS REQUIRED TO DUEL RIVALS! ⚔️
+              </Text>
+
+              <Text style={{ fontFamily: "Anton_400Regular", fontSize: 11, color: colors.black + "80", textAlign: "center", marginTop: spacing.md }}>
+                PLEASE CONNECT TO WIFI OR CELLULAR DATA. THE SCREEN WILL AUTOMATICALLY RECONNECT ONCE DETECTED.
+              </Text>
+
+              <View style={{ width: "100%", marginTop: spacing.xl }}>
+                <ActivityIndicator size="small" color={colors.wrong} style={{ marginBottom: 4 }} />
+                <Text style={{ fontFamily: "Anton_400Regular", fontSize: 10, color: colors.wrong, textAlign: "center", textTransform: "uppercase" }}>
+                  WAITING FOR NETWORK RECONNECTION...
+                </Text>
               </View>
             </Animated.View>
           </View>
