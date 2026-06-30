@@ -71,10 +71,10 @@ export function FriendsListScreen({
           <TextInput
             value={searchQuery}
             onChangeText={setSearchQuery}
-            placeholder="ENTER PLAYER NAME..."
+            placeholder="Enter player name..."
             placeholderTextColor={colors.white + "60"}
             style={styles.searchInput}
-            autoCapitalize="characters"
+            autoCapitalize="none"
             autoCorrect={false}
           />
           {searchQuery.length > 0 && (
@@ -327,7 +327,6 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontFamily: "Anton_400Regular",
     color: colors.white,
-    textTransform: "uppercase",
   },
   clearSearchBtn: {
     backgroundColor: colors.white,

@@ -5,7 +5,7 @@ import { CTAButton } from "../Button";
 
 interface DuelOptionsScreenProps {
   visible: boolean;
-  selectedGame: "math" | "tug";
+  selectedGame: "math" | "tug" | "quiz";
   pendingCount: number;
   joinCode: string;
   setJoinCode: (code: string) => void;
@@ -50,10 +50,10 @@ export function DuelOptionsScreen({
 
         <Animated.View entering={FadeIn.springify()} style={{ marginBottom: spacing.md }}>
           <Text style={[styles.title, { color: colors.white, fontSize: 36, lineHeight: 36 }]}>
-            {selectedGame === "tug" ? "PLAY TUG" : "PLAY MATH"}
+            {selectedGame === "tug" ? "PLAY TUG" : selectedGame === "quiz" ? "PLAY AI" : "PLAY MATH"}
           </Text>
-          <Text style={[styles.title, { color: selectedGame === "tug" ? colors.orange : colors.purple, fontSize: 48, lineHeight: 48 }]}>
-            {selectedGame === "tug" ? "OF WAR 🪢" : "DUEL ⚔️"}
+          <Text style={[styles.title, { color: selectedGame === "tug" ? colors.orange : selectedGame === "quiz" ? colors.blue : colors.purple, fontSize: 48, lineHeight: 48 }]}>
+            {selectedGame === "tug" ? "OF WAR 🪢" : selectedGame === "quiz" ? "TOPIC QUIZ 🧠" : "DUEL ⚔️"}
           </Text>
         </Animated.View>
 

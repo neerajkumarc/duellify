@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { View, Text, ScrollView, TouchableOpacity, Image, StyleSheet, ActivityIndicator } from "react-native";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
@@ -13,7 +14,7 @@ interface ChooseScreenProps {
   onlineData: any;
   onlineLimit: number;
   setOnlineLimit: (updater: number | ((prev: number) => number)) => void;
-  setSelectedGame: (game: "math" | "tug") => void;
+  setSelectedGame: (game: "math" | "tug" | "quiz") => void;
   setSelectedUser: (user: any) => void;
   setShowUserModal: (val: boolean) => void;
   setScreenState: any;
@@ -36,6 +37,8 @@ export function ChooseScreen({
   setScreenState,
   setCameFromGameSelection,
 }: ChooseScreenProps) {
+  const [showBetaWarning, setShowBetaWarning] = useState(false);
+
   if (!visible) return null;
 
   const getStatusColor = (status?: string) => {
@@ -285,6 +288,44 @@ export function ChooseScreen({
           </TouchableOpacity>
         </Animated.View>
 
+        {/* AI Quiz Card */}
+        <Animated.View entering={FadeInDown.delay(185).springify()}>
+          <TouchableOpacity
+            onPress={() => {
+              setSelectedGame("quiz");
+              setScreenState("duel-options");
+            }}
+            activeOpacity={0.8}
+            style={[styles.card, { backgroundColor: colors.white, marginBottom: 0 }]}
+          >
+            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginBottom: spacing.md }}>
+              <View style={{ flex: 1 }}>
+                <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap", marginBottom: spacing.xs }}>
+                  <Text style={[styles.cardTag, { backgroundColor: colors.blue, color: colors.black, marginBottom: 0 }]}>AI POWERED</Text>
+                  <Text style={[styles.cardTag, { backgroundColor: colors.green, color: colors.black, marginBottom: 0 }]}>NEW</Text>
+                  <TouchableOpacity
+                    onPress={(e) => {
+                      e.stopPropagation();
+                      setShowBetaWarning(!showBetaWarning);
+                    }}
+                    activeOpacity={0.7}
+                  >
+                    <Text style={[styles.cardTag, { backgroundColor: colors.yellow, color: colors.black, marginBottom: 0 }]}>BETA</Text>
+                  </TouchableOpacity>
+                </View>
+                <Text style={styles.cardTitle}>AI TOPIC QUIZ</Text>
+                <Text style={styles.cardSubtitle}>ANSWER AI-GENERATED TOPIC QUESTIONS</Text>
+                {showBetaWarning && (
+                  <Text style={{ fontFamily: "Anton_400Regular", fontSize: 10, color: colors.wrong, marginTop: spacing.xs }}>
+                    ⚠️ EXPERIMENTAL: MAY HAVE BUGS / UNEXPECTED QUESTIONS
+                  </Text>
+                )}
+              </View>
+              <Text style={{ fontSize: 48 }}>🧠</Text>
+            </View>
+          </TouchableOpacity>
+        </Animated.View>
+
         {/* Flag Guessing Card */}
         <Animated.View entering={FadeInDown.delay(200).springify()}>
           <View style={[styles.card, { backgroundColor: colors.offwhite, opacity: 0.8, marginBottom: 0 }]}>
@@ -434,7 +475,6 @@ const styles = StyleSheet.create({
     color: colors.white,
     marginTop: 4,
     textAlign: "center",
-    textTransform: "uppercase",
   },
   noPlayersStory: {
     justifyContent: "center",

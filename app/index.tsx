@@ -80,7 +80,7 @@ export default function HomeScreen() {
   const [showScanner, setShowScanner] = useState(false);
   const [scanned, setScanned] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
-  const [selectedGame, setSelectedGame] = useState<"math" | "tug">("math");
+  const [selectedGame, setSelectedGame] = useState<"math" | "tug" | "quiz">("math");
 
   // Game challenge contextual states
   const [cameFromGameSelection, setCameFromGameSelection] = useState(false);
@@ -693,7 +693,7 @@ export default function HomeScreen() {
   };
 
   // Challenge Action execution helper
-  const executeChallenge = (targetUser: any, gameType: "math" | "tug") => {
+  const executeChallenge = (targetUser: any, gameType: "math" | "tug" | "quiz") => {
     setShowUserModal(false);
     setShowGamePromptModal(false);
     setChallengeTargetUser(null);

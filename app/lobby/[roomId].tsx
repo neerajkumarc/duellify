@@ -7,9 +7,12 @@ import {
     Platform,
     ScrollView,
     StyleSheet,
+    TextInput,
+    ActivityIndicator,
 } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { db } from "@/lib/db";
+import { quizCache } from "@/lib/quizCache";
 import QRCode from "react-native-qrcode-svg";
 import Animated, {
     FadeInDown,
@@ -40,6 +43,8 @@ export default function LobbyScreen() {
     const [userName, setUserName] = useState<string | null>(null);
     const [profileId, setProfileId] = useState<string | null>(null);
     const [isLoading, setIsLoading] = useState(true);
+    const [topicInput, setTopicInput] = useState("General Knowledge");
+    const [isGenerating, setIsGenerating] = useState(false);
 
     useEffect(() => {
         const checkName = async () => {
@@ -104,34 +109,6 @@ export default function LobbyScreen() {
         }
     );
 
-    const hasPublishedPresence = useRef(false);
-
-    useEffect(() => {
-        if (userName && !hasPublishedPresence.current) {
-            publishPresence({
-                name: userName,
-                isHost: isHost === "true",
-                gameType: isHost === "true" ? (gameType || "math") : undefined
-            });
-            hasPublishedPresence.current = true;
-        }
-    }, [userName, publishPresence, isHost, gameType]);
-
-    const publishStartGame = db.rooms.usePublishTopic(room, "startGame");
-
-    db.rooms.useTopicEffect(room, "startGame", (data) => {
-        if (!userName) return;
-        router.replace({
-            pathname: "/duel/[roomId]",
-            params: {
-                roomId: roomId!,
-                name: userName,
-                startedAt: String(data.startedAt),
-                gameType: data.gameType || activeGameType,
-            },
-        });
-    });
-
     const peerList = Object.entries(peers);
     const opponentEntry = peerList[0];
     const opponentName = opponentEntry ? opponentEntry[1].name : null;
@@ -139,6 +116,53 @@ export default function LobbyScreen() {
     // Find host's gameType from peers if we are guest, otherwise use our local gameType
     const hostPeer = peerList.find(([_, peer]) => peer.isHost && peer.gameType);
     const activeGameType = isHost === "true" ? (gameType || "math") : (hostPeer?.[1]?.gameType || "math");
+
+    const activeTopic = isHost === "true" ? topicInput : (hostPeer?.[1]?.quizTopic || "General Knowledge");
+    const isHostGenerating = hostPeer?.[1]?.isGenerating === true;
+    const generating = isGenerating || isHostGenerating;
+
+    const hasPublishedPresence = useRef(false);
+
+    useEffect(() => {
+        if (userName && !hasPublishedPresence.current) {
+            publishPresence({
+                name: userName,
+                isHost: isHost === "true",
+                gameType: isHost === "true" ? (gameType || "math") : undefined,
+                quizTopic: isHost === "true" && (gameType || "math") === "quiz" ? topicInput : undefined,
+            });
+            hasPublishedPresence.current = true;
+        }
+    }, [userName, publishPresence, isHost, gameType, topicInput]);
+
+    // Live sync topic changes from Host to Presence
+    useEffect(() => {
+        if (userName && isHost === "true" && activeGameType === "quiz") {
+            publishPresence({ quizTopic: topicInput });
+        }
+    }, [topicInput, userName, isHost, activeGameType, publishPresence]);
+
+    const publishStartGame = db.rooms.usePublishTopic(room, "startGame");
+
+    db.rooms.useTopicEffect(room, "startGame", (data) => {
+        if (!userName) return;
+        if (data.gameType === "quiz" && data.questions) {
+            quizCache.setQuestions(data.questions);
+            quizCache.setTopic(data.quizTopic || "General Knowledge");
+        }
+        router.replace({
+            pathname: "/duel/[roomId]",
+            params: {
+                roomId: roomId!,
+                name: userName,
+                startedAt: String(data.startedAt),
+                gameType: data.gameType || activeGameType,
+                isHost: isHost,
+            },
+        });
+    });
+
+
 
     // Pulse animation for waiting
     const pulseScale = useSharedValue(1);
@@ -160,21 +184,78 @@ export default function LobbyScreen() {
         transform: [{ scale: pulseScale.value }],
     }));
 
-    const handleStartGame = useCallback(() => {
+    const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL || "http://localhost:8787";
+
+    const handleStartGame = useCallback(async () => {
         if (!userName) return;
-        // 3 second countdown
-        const startedAt = Date.now() + 3000;
-        publishStartGame({ startedAt, gameType: activeGameType });
-        router.replace({
-            pathname: "/duel/[roomId]",
-            params: {
-                roomId: roomId!,
-                name: userName,
-                startedAt: String(startedAt),
-                gameType: activeGameType,
-            },
-        });
-    }, [publishStartGame, roomId, userName, router, activeGameType]);
+
+        if (activeGameType === "quiz") {
+            try {
+                setIsGenerating(true);
+                publishPresence({ isGenerating: true });
+
+                const response = await fetch(`${BACKEND_URL}/api/v1/quiz/generate`, {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                    },
+                    body: JSON.stringify({ topic: activeTopic }),
+                });
+
+                if (!response.ok) {
+                    throw new Error("Failed to generate quiz questions");
+                }
+
+                const result = await response.json();
+                if (result.ok && Array.isArray(result.questions)) {
+                    quizCache.setQuestions(result.questions);
+                    quizCache.setTopic(activeTopic);
+
+                    const startedAt = Date.now() + 3000;
+                    publishStartGame({
+                        startedAt,
+                        gameType: "quiz",
+                        quizTopic: activeTopic,
+                        questions: result.questions,
+                    });
+
+                    publishPresence({ isGenerating: false });
+
+                    router.replace({
+                        pathname: "/duel/[roomId]",
+                        params: {
+                            roomId: roomId!,
+                            name: userName,
+                            startedAt: String(startedAt),
+                            gameType: "quiz",
+                            isHost: "true",
+                        },
+                    });
+                } else {
+                    throw new Error("Invalid response format");
+                }
+            } catch (error) {
+                console.error("Error generating quiz:", error);
+                alert("Could not generate quiz. Please check backend connection.");
+                setIsGenerating(false);
+                publishPresence({ isGenerating: false });
+            }
+        } else {
+            // 3 second countdown
+            const startedAt = Date.now() + 3000;
+            publishStartGame({ startedAt, gameType: activeGameType });
+            router.replace({
+                pathname: "/duel/[roomId]",
+                params: {
+                    roomId: roomId!,
+                    name: userName,
+                    startedAt: String(startedAt),
+                    gameType: activeGameType,
+                    isHost: isHost,
+                },
+            });
+        }
+    }, [publishStartGame, roomId, userName, router, activeGameType, activeTopic, publishPresence]);
 
     // Handle autostart for quick match matchmaking
     useEffect(() => {
@@ -211,6 +292,23 @@ export default function LobbyScreen() {
         return <View style={{ flex: 1, backgroundColor: colors.bgBlack }} />;
     }
 
+    if (generating) {
+        return (
+            <View style={{ flex: 1, backgroundColor: colors.bgBlack, justifyContent: "center", alignItems: "center", padding: spacing.xl }}>
+                <ActivityIndicator size="large" color={colors.blue} />
+                <Text style={{ fontFamily: 'Anton_400Regular', color: colors.blue, fontSize: 28, marginTop: 24, textAlign: 'center' }}>
+                    GENERATING AI QUIZ...
+                </Text>
+                <Text style={{ fontFamily: 'Anton_400Regular', color: colors.white, fontSize: 18, marginTop: 12, textAlign: 'center' }}>
+                    TOPIC: "{activeTopic}"
+                </Text>
+                <Text style={{ fontFamily: 'Anton_400Regular', color: colors.white + "50", fontSize: 14, marginTop: 16 }}>
+                    Creating custom DeepSeek questions 🧠
+                </Text>
+            </View>
+        );
+    }
+
     if (autoStart === "true") {
         return (
             <View style={{ flex: 1, backgroundColor: colors.bgBlack, justifyContent: "center", alignItems: "center" }}>
@@ -239,11 +337,60 @@ export default function LobbyScreen() {
                     <Text style={styles.backButtonText}>← BACK</Text>
                 </TouchableOpacity>
                 <Animated.View entering={FadeInDown.delay(100).duration(400)} style={{ flex: 1, alignItems: "center", marginLeft: -48 }}>
-                    <Text style={styles.headerTitle}>
-                        {activeGameType === "tug" ? "MATH TUG OF WAR LOBBY" : "MATH DUEL LOBBY"}
+                    <Text style={styles.headerTitle} numberOfLines={1}>
+                        {activeGameType === "tug" ? "TUG OF WAR LOBBY" : activeGameType === "quiz" ? "AI QUIZ LOBBY" : "MATH DUEL LOBBY"}
                     </Text>
                 </Animated.View>
             </View>
+
+            {/* Topic Selection Card (Only for Quiz mode) */}
+            {activeGameType === "quiz" && (
+                <Animated.View entering={FadeInDown.delay(150).duration(400)} style={{ width: "100%", maxWidth: 360, marginBottom: spacing.lg }}>
+                    <View style={[styles.playerCard, { backgroundColor: colors.white, flexDirection: "column", alignItems: "stretch", gap: 12 }]}>
+                        <Text style={{ fontFamily: "Anton_400Regular", color: colors.black, fontSize: 16 }}>
+                            {isHost === "true" ? "🧠 SET QUIZ TOPIC" : "🧠 QUIZ TOPIC"}
+                        </Text>
+                        {isHost === "true" ? (
+                            <View style={{ gap: 8 }}>
+                                <TextInput
+                                    value={topicInput}
+                                    onChangeText={setTopicInput}
+                                    placeholder="e.g. Science, Pop Culture, Anime"
+                                    placeholderTextColor={colors.black + "50"}
+                                    style={styles.topicInput}
+                                    maxLength={30}
+                                />
+                                <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
+                                    {["Science", "History", "Pop Culture", "Gaming"].map((suggestion) => (
+                                        <TouchableOpacity
+                                            key={suggestion}
+                                            onPress={() => setTopicInput(suggestion)}
+                                            style={{
+                                                backgroundColor: topicInput === suggestion ? colors.blue : colors.offwhite,
+                                                borderWidth: 1.5,
+                                                borderColor: colors.black,
+                                                borderRadius: layout.borderRadius.pill,
+                                                paddingHorizontal: 10,
+                                                paddingVertical: 4,
+                                            }}
+                                        >
+                                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 11, color: colors.black }}>
+                                                {suggestion.toUpperCase()}
+                                            </Text>
+                                        </TouchableOpacity>
+                                    ))}
+                                </View>
+                            </View>
+                        ) : (
+                            <View style={styles.topicDisplayContainer}>
+                                <Text style={styles.topicDisplayText}>
+                                    {activeTopic}
+                                </Text>
+                            </View>
+                        )}
+                    </View>
+                </Animated.View>
+            )}
 
             {/* QR Code and Room Code (Only for Host) */}
             {isHost === "true" && (
@@ -470,5 +617,30 @@ const styles = StyleSheet.create({
         color: colors.black,
         fontSize: 24,
         fontFamily: 'Anton_400Regular',
+    },
+    topicInput: {
+         backgroundColor: colors.offwhite,
+         color: colors.black,
+         borderWidth: layout.cardBorderWidth - 1,
+         borderColor: colors.black,
+         borderRadius: layout.borderRadius.md - 4,
+         fontSize: 16,
+         fontFamily: "Anton_400Regular",
+         paddingVertical: 10,
+         paddingHorizontal: spacing.sm,
+    },
+    topicDisplayContainer: {
+        backgroundColor: colors.blue,
+        borderRadius: layout.borderRadius.md - 4,
+        paddingVertical: 12,
+        alignItems: "center",
+        borderWidth: layout.cardBorderWidth - 1,
+        borderColor: colors.black,
+    },
+    topicDisplayText: {
+        color: colors.black,
+        fontSize: 18,
+        fontFamily: "Anton_400Regular",
+        letterSpacing: 1,
     },
 });

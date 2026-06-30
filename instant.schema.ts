@@ -56,15 +56,23 @@ const _schema = i.schema({
         pullCount: i.number().optional(),
         isHost: i.any(),
         gameType: i.string().optional(),
+        quizTopic: i.string().optional(),
+        isGenerating: i.any().optional(),
+        isGeneratingRematch: i.any().optional(),
       }),
       topics: {
         startGame: i.entity({
           startedAt: i.number(),
           rematchCount: i.number().optional(),
           gameType: i.string().optional(),
+          quizTopic: i.string().optional(),
+          questions: i.any().optional(),
         }),
         gameEvent: i.entity({
           type: i.string(),
+        }),
+        moreQuestions: i.entity({
+          questions: i.any(),
         }),
       },
     },

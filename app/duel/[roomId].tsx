@@ -1,10 +1,11 @@
 import { useEffect, useState, useCallback, useRef } from "react";
-import { View, Text, StyleSheet, TouchableOpacity, Modal, ScrollView } from "react-native";
+import { View, Text, StyleSheet, TouchableOpacity, Modal, ScrollView, ActivityIndicator } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { db } from "@/lib/db";
 import { generateQuestion, roomIdToSeed } from "@/lib/math";
 import type { MathQuestion } from "@/lib/math";
+import { quizCache } from "@/lib/quizCache";
 import Animated, {
     FadeInUp,
     FadeOut,
@@ -19,15 +20,17 @@ import { colors, layout, spacing } from "../../constants/theme";
 import { CTAButton, AnswerButton } from "../../components/Button";
 
 const DUEL_DURATION = 60; // seconds
+const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL || "http://localhost:8787";
 
 type GamePhase = "countdown" | "playing" | "finished";
 
 export default function DuelScreen() {
-    const { roomId, name, startedAt, gameType } = useLocalSearchParams<{
+    const { roomId, name, startedAt, gameType, isHost } = useLocalSearchParams<{
         roomId: string;
         name: string;
         startedAt: string;
         gameType?: string;
+        isHost?: string;
     }>();
     const router = useRouter();
 
@@ -52,11 +55,38 @@ export default function DuelScreen() {
     const [pullCount, setPullCount] = useState(0);
     const [streak, setStreak] = useState(0);
     const [feedbackColor, setFeedbackColor] = useState<"correct" | "wrong" | null>(null);
-    const [selectedOption, setSelectedOption] = useState<number | null>(null);
-    const [correctOption, setCorrectOption] = useState<number | null>(null);
-    const [currentQuestion, setCurrentQuestion] = useState<MathQuestion>(() =>
-        generateQuestion(0, roomIdToSeed(roomId!))
+    const [selectedOption, setSelectedOption] = useState<number | string | null>(null);
+    const [correctOption, setCorrectOption] = useState<number | string | null>(null);
+
+    // For AI Quiz Mode
+    const [questionsList, setQuestionsList] = useState<any[]>(() =>
+        gameType === "quiz" ? quizCache.getQuestions() : []
     );
+    const [quizTopic, setQuizTopic] = useState(() =>
+        gameType === "quiz" ? quizCache.getTopic() : ""
+    );
+    const [isFetchingMore, setIsFetchingMore] = useState(false);
+    const [isGeneratingRematch, setIsGeneratingRematch] = useState(false);
+    const [playingStartTime, setPlayingStartTime] = useState<number | null>(null);
+
+    // Track when playing phase starts
+    useEffect(() => {
+        if (phase === "playing") {
+            setPlayingStartTime(Date.now());
+        } else {
+            setPlayingStartTime(null);
+        }
+    }, [phase]);
+
+
+
+    const [currentQuestion, setCurrentQuestion] = useState<any>(() => {
+        if (gameType === "quiz") {
+            const cached = quizCache.getQuestions();
+            return cached[0] || { expression: "Loading...", options: ["", "", "", ""], answer: "" };
+        }
+        return generateQuestion(0, roomIdToSeed(roomId!));
+    });
 
     // 1. Initial Profile Load
     useEffect(() => {
@@ -112,6 +142,16 @@ export default function DuelScreen() {
     const peerEntries = Object.entries(peers);
     const opponent = peerEntries[0]?.[1];
 
+    // Calculate dynamic question consumption speed and buffer
+    const elapsedSeconds = playingStartTime ? (Date.now() - playingStartTime) / 1000 : 0;
+    const mySpeed = questionsAnswered > 0 ? elapsedSeconds / questionsAnswered : 3.0;
+    const opponentSpeed = (opponent?.questionsAnswered && opponent.questionsAnswered > 0) 
+        ? elapsedSeconds / opponent.questionsAnswered 
+        : 3.0;
+    const fastestSpeed = Math.min(mySpeed, opponentSpeed);
+    // Cap buffer between 8 (min) and 25 (max). Buffer is based on 15s to cover the backend API 10s delay.
+    const dynamicBuffer = Math.max(8, Math.min(25, Math.ceil(15 / Math.max(0.5, fastestSpeed))));
+
     const [lastOpponentName, setLastOpponentName] = useState<string | null>(null);
     const [lastOpponentScore, setLastOpponentScore] = useState<number | null>(null);
     const [lastOpponentPullCount, setLastOpponentPullCount] = useState<number | null>(null);
@@ -139,7 +179,7 @@ export default function DuelScreen() {
     const publishStartGame = db.rooms.usePublishTopic(room, "startGame");
 
     // Helper to reset and start a new game (rematch)
-    const handleStartNewGame = useCallback((data: { startedAt: number; rematchCount?: number; gameType?: string }) => {
+    const handleStartNewGame = useCallback((data: { startedAt: number; rematchCount?: number; gameType?: string; quizTopic?: string; questions?: any[] }) => {
         // Reset rematch requested presence
         publishPresence({ rematchRequested: false, score: 0, questionsAnswered: 0, pullCount: 0 });
 
@@ -164,18 +204,76 @@ export default function DuelScreen() {
         // Update starting time state
         setStartTimeState(data.startedAt);
 
-        // Generate new first question with new seed
-        const newSeed = roomIdToSeed(roomId! + "_" + newRematchCount);
-        setCurrentQuestion(generateQuestion(0, newSeed));
+        // Generate new first question
+        const activeGameType = data.gameType || gameType;
+        if (activeGameType === "quiz") {
+            const qs = data.questions || quizCache.getQuestions();
+            setQuestionsList(qs);
+            if (data.quizTopic) {
+                setQuizTopic(data.quizTopic);
+            }
+            setCurrentQuestion(qs[0] || { expression: "Loading...", options: ["", "", "", ""], answer: "" });
+        } else {
+            const newSeed = roomIdToSeed(roomId! + "_" + newRematchCount);
+            setCurrentQuestion(generateQuestion(0, newSeed));
+        }
 
         // Start countdown
         setPhase("countdown");
-    }, [roomId, publishPresence]);
+    }, [roomId, publishPresence, gameType]);
 
     // 2. Listen to Rematch / Game Restarts
     db.rooms.useTopicEffect(room, "startGame", (data) => {
+        if (data.gameType === "quiz" && data.questions) {
+            quizCache.setQuestions(data.questions);
+            if (data.quizTopic) {
+                quizCache.setTopic(data.quizTopic);
+            }
+        }
         handleStartNewGame(data);
     });
+
+    const publishMoreQuestions = db.rooms.usePublishTopic(room, "moreQuestions");
+
+    // Listen to background fetched questions
+    db.rooms.useTopicEffect(room, "moreQuestions", (data) => {
+        if (data && Array.isArray(data.questions)) {
+            setQuestionsList((prev) => [...prev, ...data.questions]);
+        }
+    });
+
+    // Pre-emptive background fetching (Host only)
+    useEffect(() => {
+        if (gameType !== "quiz" || isHost !== "true" || phase !== "playing" || isFetchingMore) {
+            return;
+        }
+
+        const maxIndexReached = Math.max(questionIndex, opponent?.questionsAnswered ?? 0);
+        if (maxIndexReached >= questionsList.length - dynamicBuffer && questionsList.length > 0) {
+            const fetchMore = async () => {
+                try {
+                    setIsFetchingMore(true);
+                    const response = await fetch(`${BACKEND_URL}/api/v1/quiz/generate`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ topic: quizTopic, count: 15 }),
+                    });
+                    if (response.ok) {
+                        const result = await response.json();
+                        if (result.ok && Array.isArray(result.questions)) {
+                            setQuestionsList((prev) => [...prev, ...result.questions]);
+                            publishMoreQuestions({ questions: result.questions });
+                        }
+                    }
+                } catch (error) {
+                    console.error("Error fetching background questions:", error);
+                } finally {
+                    setIsFetchingMore(false);
+                }
+            };
+            fetchMore();
+        }
+    }, [gameType, isHost, phase, questionIndex, opponent?.questionsAnswered, questionsList.length, quizTopic, isFetchingMore, publishMoreQuestions, dynamicBuffer]);
 
     // Animations
     const questionScale = useSharedValue(1);
@@ -340,7 +438,7 @@ export default function DuelScreen() {
     }, [phase, profileId, statsRecorded, myProfile, score, opponent?.score, gameType, netRopePosition]);
 
     const handleAnswer = useCallback(
-        (selectedAnswer: number) => {
+        (selectedAnswer: number | string) => {
             if (phase !== "playing") return;
             if (selectedOption !== null) return; // Prevent multiple clicks
 
@@ -390,7 +488,19 @@ export default function DuelScreen() {
                 // Next question
                 const nextIndex = questionIndex + 1;
                 setQuestionIndex(nextIndex);
-                setCurrentQuestion(generateQuestion(nextIndex, currentSeed));
+                if (gameType === "quiz") {
+                    if (nextIndex < questionsList.length) {
+                        setCurrentQuestion(questionsList[nextIndex]);
+                    } else {
+                        setCurrentQuestion({
+                            expression: "Generating next question...",
+                            options: ["Loading...", "Loading...", "Loading...", "Loading..."],
+                            answer: "Loading..."
+                        });
+                    }
+                } else {
+                    setCurrentQuestion(generateQuestion(nextIndex, currentSeed));
+                }
 
                 // Question entrance animation
                 questionScale.value = withSequence(
@@ -399,23 +509,65 @@ export default function DuelScreen() {
                 );
             }, 600); // 600ms delay for better animation feel
         },
-        [phase, currentQuestion, questionIndex, roomId, streak, selectedOption, rematchCount]
+        [phase, currentQuestion, questionIndex, roomId, streak, selectedOption, rematchCount, gameType, questionsList]
     );
 
     // Rematch trigger Action
-    const handleRequestRematch = () => {
+    const handleRequestRematch = async () => {
         publishPresence({ rematchRequested: true });
 
         // If opponent has already requested, trigger the restart!
         if (opponent && opponent.rematchRequested === true) {
             const newStartTime = Date.now() + 3000;
             const nextRematch = rematchCount + 1;
-            const eventData = {
-                startedAt: newStartTime,
-                rematchCount: nextRematch,
-            };
-            publishStartGame(eventData);
-            handleStartNewGame(eventData);
+
+            if (gameType === "quiz") {
+                try {
+                    setIsGeneratingRematch(true);
+                    publishPresence({ isGeneratingRematch: true });
+
+                    const response = await fetch(`${BACKEND_URL}/api/v1/quiz/generate`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ topic: quizTopic }),
+                    });
+
+                    if (!response.ok) {
+                        throw new Error("Failed to generate rematch questions");
+                    }
+
+                    const result = await response.json();
+                    if (result.ok && Array.isArray(result.questions)) {
+                        quizCache.setQuestions(result.questions);
+                        
+                        const eventData = {
+                            startedAt: Date.now() + 3000,
+                            rematchCount: nextRematch,
+                            gameType: "quiz",
+                            quizTopic: quizTopic,
+                            questions: result.questions,
+                        };
+
+                        publishPresence({ isGeneratingRematch: false, rematchRequested: false });
+                        publishStartGame(eventData);
+                        handleStartNewGame(eventData);
+                    } else {
+                        throw new Error("Invalid response format");
+                    }
+                } catch (error) {
+                    console.error("Error generating rematch questions:", error);
+                    alert("Could not generate rematch questions. Please try again.");
+                    setIsGeneratingRematch(false);
+                    publishPresence({ isGeneratingRematch: false });
+                }
+            } else {
+                const eventData = {
+                    startedAt: newStartTime,
+                    rematchCount: nextRematch,
+                };
+                publishStartGame(eventData);
+                handleStartNewGame(eventData);
+            }
         }
     };
 
@@ -435,6 +587,23 @@ export default function DuelScreen() {
     const zoomInEntering300 = (typeof ZoomIn !== "undefined" && ZoomIn)
         ? ZoomIn.duration(300)
         : FadeInUp.duration(300);
+
+    const isOpponentGeneratingRematch = opponent?.isGeneratingRematch === true;
+    const generatingRematch = isGeneratingRematch || isOpponentGeneratingRematch;
+
+    if (generatingRematch) {
+        return (
+            <View style={{ flex: 1, backgroundColor: colors.bgBlack, justifyContent: "center", alignItems: "center", padding: spacing.xl }}>
+                <ActivityIndicator size="large" color={colors.blue} />
+                <Text style={{ fontFamily: 'Anton_400Regular', color: colors.blue, fontSize: 28, marginTop: 24, textAlign: 'center' }}>
+                    GENERATING REMATCH... 🧠
+                </Text>
+                <Text style={{ fontFamily: 'Anton_400Regular', color: colors.white, fontSize: 18, marginTop: 12, textAlign: 'center' }}>
+                    Fetching new questions for "{quizTopic}"
+                </Text>
+            </View>
+        );
+    }
 
     // ── COUNTDOWN SCREEN ──
     if (phase === "countdown") {
@@ -771,13 +940,13 @@ export default function DuelScreen() {
                     <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginTop: spacing.xs }}>
                         <View style={{ flex: 1.2 }}>
                             <Text style={{ fontFamily: "Anton_400Regular", fontSize: 13, color: colors.black }} numberOfLines={2}>
-                                {(name || "YOU").toUpperCase()}
+                                {(name || "You")}
                             </Text>
                         </View>
                         <View style={{ flex: 0.6 }} />
                         <View style={{ flex: 1.2, alignItems: "flex-end" }}>
                             <Text style={{ fontFamily: "Anton_400Regular", fontSize: 13, color: colors.black, textAlign: "right" }} numberOfLines={2}>
-                                {(opponent?.name || "OPPONENT").toUpperCase()}
+                                {(opponent?.name || "Opponent")}
                             </Text>
                         </View>
                     </View>
@@ -834,9 +1003,10 @@ export default function DuelScreen() {
                         }}>
                             <Text style={{
                                 fontFamily: 'Anton_400Regular',
-                                fontSize: 64,
+                                fontSize: gameType === "quiz" ? 24 : 64,
                                 color: colors.black,
                                 textAlign: 'center',
+                                paddingHorizontal: gameType === "quiz" ? spacing.md : 0,
                             }}>
                                 {currentQuestion.expression}
                             </Text>
@@ -846,7 +1016,7 @@ export default function DuelScreen() {
 
                 {/* Options Grid */}
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.md, justifyContent: "space-between", marginBottom: spacing.xxxl }}>
-                    {currentQuestion.options.map((option, i) => {
+                    {currentQuestion.options.map((option: any, i: number) => {
                         let state: "default" | "selected" | "correct" | "wrong" | "disabled" = "default";
                         if (selectedOption !== null) {
                             if (option === correctOption) {
