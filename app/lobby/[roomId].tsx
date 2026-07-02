@@ -44,6 +44,7 @@ export default function LobbyScreen() {
     const [profileId, setProfileId] = useState<string | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [topicInput, setTopicInput] = useState("General Knowledge");
+    const [questionCount, setQuestionCount] = useState<number>(15);
     const [isGenerating, setIsGenerating] = useState(false);
 
     useEffect(() => {
@@ -118,6 +119,7 @@ export default function LobbyScreen() {
     const activeGameType = isHost === "true" ? (gameType || "math") : (hostPeer?.[1]?.gameType || "math");
 
     const activeTopic = isHost === "true" ? topicInput : (hostPeer?.[1]?.quizTopic || "General Knowledge");
+    const activeQuestionCount = isHost === "true" ? questionCount : (hostPeer?.[1]?.questionCount || 15);
     const isHostGenerating = hostPeer?.[1]?.isGenerating === true;
     const generating = isGenerating || isHostGenerating;
 
@@ -130,17 +132,18 @@ export default function LobbyScreen() {
                 isHost: isHost === "true",
                 gameType: isHost === "true" ? (gameType || "math") : undefined,
                 quizTopic: isHost === "true" && (gameType || "math") === "quiz" ? topicInput : undefined,
+                questionCount: isHost === "true" && (gameType || "math") === "quiz" ? questionCount : undefined,
             });
             hasPublishedPresence.current = true;
         }
-    }, [userName, publishPresence, isHost, gameType, topicInput]);
+    }, [userName, publishPresence, isHost, gameType, topicInput, questionCount]);
 
-    // Live sync topic changes from Host to Presence
+    // Live sync topic and questionCount changes from Host to Presence
     useEffect(() => {
         if (userName && isHost === "true" && activeGameType === "quiz") {
-            publishPresence({ quizTopic: topicInput });
+            publishPresence({ quizTopic: topicInput, questionCount });
         }
-    }, [topicInput, userName, isHost, activeGameType, publishPresence]);
+    }, [topicInput, questionCount, userName, isHost, activeGameType, publishPresence]);
 
     const publishStartGame = db.rooms.usePublishTopic(room, "startGame");
 
@@ -158,11 +161,10 @@ export default function LobbyScreen() {
                 startedAt: String(data.startedAt),
                 gameType: data.gameType || activeGameType,
                 isHost: isHost,
+                questionCount: String(data.questionCount || activeQuestionCount),
             },
         });
     });
-
-
 
     // Pulse animation for waiting
     const pulseScale = useSharedValue(1);
@@ -199,7 +201,7 @@ export default function LobbyScreen() {
                     headers: {
                         "Content-Type": "application/json",
                     },
-                    body: JSON.stringify({ topic: activeTopic }),
+                    body: JSON.stringify({ topic: activeTopic, count: activeQuestionCount }),
                 });
 
                 if (!response.ok) {
@@ -217,6 +219,7 @@ export default function LobbyScreen() {
                         gameType: "quiz",
                         quizTopic: activeTopic,
                         questions: result.questions,
+                        questionCount: activeQuestionCount,
                     });
 
                     publishPresence({ isGenerating: false });
@@ -229,6 +232,7 @@ export default function LobbyScreen() {
                             startedAt: String(startedAt),
                             gameType: "quiz",
                             isHost: "true",
+                            questionCount: String(activeQuestionCount),
                         },
                     });
                 } else {
@@ -255,7 +259,7 @@ export default function LobbyScreen() {
                 },
             });
         }
-    }, [publishStartGame, roomId, userName, router, activeGameType, activeTopic, publishPresence]);
+    }, [publishStartGame, roomId, userName, router, activeGameType, activeTopic, activeQuestionCount, publishPresence]);
 
     // Handle autostart for quick match matchmaking
     useEffect(() => {
@@ -343,10 +347,11 @@ export default function LobbyScreen() {
                 </Animated.View>
             </View>
 
-            {/* Topic Selection Card (Only for Quiz mode) */}
+            {/* Topic Selection & Length Card (Only for Quiz mode) */}
             {activeGameType === "quiz" && (
                 <Animated.View entering={FadeInDown.delay(150).duration(400)} style={{ width: "100%", maxWidth: 360, marginBottom: spacing.lg }}>
-                    <View style={[styles.playerCard, { backgroundColor: colors.white, flexDirection: "column", alignItems: "stretch", gap: 12 }]}>
+                    <View style={[styles.playerCard, { backgroundColor: colors.white, flexDirection: "column", alignItems: "stretch", gap: 14 }]}>
+                        {/* Topic Header */}
                         <Text style={{ fontFamily: "Anton_400Regular", color: colors.black, fontSize: 16 }}>
                             {isHost === "true" ? "🧠 SET QUIZ TOPIC" : "🧠 QUIZ TOPIC"}
                         </Text>
@@ -388,6 +393,49 @@ export default function LobbyScreen() {
                                 </Text>
                             </View>
                         )}
+
+                        {/* Question Count Selector (Host) or Display (Guest) */}
+                        <View style={{ borderTopWidth: 1.5, borderTopColor: colors.black + "20", paddingTop: 10, gap: 8 }}>
+                            <Text style={{ fontFamily: "Anton_400Regular", color: colors.black, fontSize: 14 }}>
+                                🎯 NUMBER OF QUESTIONS: {activeQuestionCount}
+                            </Text>
+                            {isHost === "true" ? (
+                                <View style={{ flexDirection: "row", gap: 8 }}>
+                                    {[15, 20, 25, 30].map((count) => {
+                                        const isSelected = questionCount === count;
+                                        return (
+                                            <TouchableOpacity
+                                                key={count}
+                                                onPress={() => setQuestionCount(count)}
+                                                style={{
+                                                    flex: 1,
+                                                    backgroundColor: isSelected ? colors.green : colors.offwhite,
+                                                    borderWidth: 2,
+                                                    borderColor: colors.black,
+                                                    borderRadius: layout.borderRadius.md,
+                                                    paddingVertical: 6,
+                                                    alignItems: "center",
+                                                    shadowColor: colors.black,
+                                                    shadowOffset: { width: isSelected ? 2 : 0, height: isSelected ? 2 : 0 },
+                                                    shadowOpacity: 1,
+                                                    shadowRadius: 0,
+                                                }}
+                                            >
+                                                <Text style={{ fontFamily: "Anton_400Regular", fontSize: 14, color: colors.black }}>
+                                                    {count}
+                                                </Text>
+                                            </TouchableOpacity>
+                                        );
+                                    })}
+                                </View>
+                            ) : (
+                                <View style={{ backgroundColor: colors.offwhite, borderWidth: 1.5, borderColor: colors.black, borderRadius: layout.borderRadius.md, paddingVertical: 6, paddingHorizontal: 12, alignItems: "center" }}>
+                                    <Text style={{ fontFamily: "Anton_400Regular", fontSize: 13, color: colors.black }}>
+                                        {activeQuestionCount} QUESTIONS MATCH
+                                    </Text>
+                                </View>
+                            )}
+                        </View>
                     </View>
                 </Animated.View>
             )}

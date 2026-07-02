@@ -25,12 +25,13 @@ const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL || "http://localhost:878
 type GamePhase = "countdown" | "playing" | "finished";
 
 export default function DuelScreen() {
-    const { roomId, name, startedAt, gameType, isHost } = useLocalSearchParams<{
+    const { roomId, name, startedAt, gameType, isHost, questionCount } = useLocalSearchParams<{
         roomId: string;
         name: string;
         startedAt: string;
         gameType?: string;
         isHost?: string;
+        questionCount?: string;
     }>();
     const router = useRouter();
 
@@ -65,6 +66,7 @@ export default function DuelScreen() {
     const [quizTopic, setQuizTopic] = useState(() =>
         gameType === "quiz" ? quizCache.getTopic() : ""
     );
+    const totalQuestions = gameType === "quiz" ? (Number(questionCount) || (questionsList.length > 0 ? questionsList.length : 15)) : 999;
     const [isFetchingMore, setIsFetchingMore] = useState(false);
     const [isGeneratingRematch, setIsGeneratingRematch] = useState(false);
     const [playingStartTime, setPlayingStartTime] = useState<number | null>(null);
@@ -242,38 +244,17 @@ export default function DuelScreen() {
         }
     });
 
-    // Pre-emptive background fetching (Host only)
+    // Quiz match completion monitor (Finite set of questions)
     useEffect(() => {
-        if (gameType !== "quiz" || isHost !== "true" || phase !== "playing" || isFetchingMore) {
-            return;
-        }
+        if (gameType === "quiz" && phase === "playing") {
+            const myFinished = questionsAnswered >= totalQuestions;
+            const oppFinished = !opponent || (typeof opponent.questionsAnswered === "number" && opponent.questionsAnswered >= totalQuestions);
 
-        const maxIndexReached = Math.max(questionIndex, opponent?.questionsAnswered ?? 0);
-        if (maxIndexReached >= questionsList.length - dynamicBuffer && questionsList.length > 0) {
-            const fetchMore = async () => {
-                try {
-                    setIsFetchingMore(true);
-                    const response = await fetch(`${BACKEND_URL}/api/v1/quiz/generate`, {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ topic: quizTopic, count: 15 }),
-                    });
-                    if (response.ok) {
-                        const result = await response.json();
-                        if (result.ok && Array.isArray(result.questions)) {
-                            setQuestionsList((prev) => [...prev, ...result.questions]);
-                            publishMoreQuestions({ questions: result.questions });
-                        }
-                    }
-                } catch (error) {
-                    console.error("Error fetching background questions:", error);
-                } finally {
-                    setIsFetchingMore(false);
-                }
-            };
-            fetchMore();
+            if (myFinished && oppFinished) {
+                setPhase("finished");
+            }
         }
-    }, [gameType, isHost, phase, questionIndex, opponent?.questionsAnswered, questionsList.length, quizTopic, isFetchingMore, publishMoreQuestions, dynamicBuffer]);
+    }, [gameType, phase, questionsAnswered, opponent?.questionsAnswered, totalQuestions, opponent]);
 
     // Animations
     const questionScale = useSharedValue(1);
@@ -529,7 +510,7 @@ export default function DuelScreen() {
                     const response = await fetch(`${BACKEND_URL}/api/v1/quiz/generate`, {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ topic: quizTopic }),
+                        body: JSON.stringify({ topic: quizTopic, count: totalQuestions }),
                     });
 
                     if (!response.ok) {
@@ -546,6 +527,7 @@ export default function DuelScreen() {
                             gameType: "quiz",
                             quizTopic: quizTopic,
                             questions: result.questions,
+                            questionCount: totalQuestions,
                         };
 
                         publishPresence({ isGeneratingRematch: false, rematchRequested: false });
@@ -986,60 +968,178 @@ export default function DuelScreen() {
                     </View>
                 )}
 
-                {/* Question Card (Centered & Big Font) */}
-                <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
-                    <Animated.View style={[{ width: '100%' }, questionAnimStyle]}>
+                {/* Waiting Screen (When user finished all finite questions ahead of opponent) */}
+                {gameType === "quiz" && questionsAnswered >= totalQuestions ? (
+                    <View style={{ flex: 1, justifyContent: "center", alignItems: "center", paddingVertical: spacing.md }}>
+                        {/* Animated Finish Banner */}
+                        <Animated.View entering={zoomInEntering300} style={{ alignItems: "center", marginBottom: spacing.xl }}>
+                            <View style={{
+                                width: 72,
+                                height: 72,
+                                borderRadius: 36,
+                                backgroundColor: colors.green,
+                                borderWidth: layout.cardBorderWidth,
+                                borderColor: colors.black,
+                                justifyContent: "center",
+                                alignItems: "center",
+                                marginBottom: spacing.sm,
+                                shadowColor: colors.black,
+                                shadowOffset: { width: 4, height: 4 },
+                                shadowOpacity: 1,
+                                shadowRadius: 0,
+                            }}>
+                                <Text style={{ fontSize: 36 }}>🏁</Text>
+                            </View>
+                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 28, color: colors.black, textAlign: "center" }}>
+                                YOU COMPLETED ALL QUESTIONS!
+                            </Text>
+                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 16, color: colors.black + "80", textAlign: "center", marginTop: 4 }}>
+                                WAITING FOR OPPONENT TO FINISH... ⏳
+                            </Text>
+                        </Animated.View>
+
+                        {/* Live Duel Race Track Card */}
                         <View style={{
-                            backgroundColor: colors.white,
+                            width: "100%",
+                            maxWidth: 400,
+                            backgroundColor: colors.black,
                             borderWidth: layout.cardBorderWidth,
                             borderColor: colors.black,
                             borderRadius: layout.borderRadius.xl,
-                            paddingVertical: spacing.xl,
-                            paddingHorizontal: spacing.md,
-                            width: '100%',
-                            minHeight: 180,
-                            justifyContent: 'center',
-                            alignItems: 'center',
+                            padding: spacing.lg,
+                            shadowColor: colors.purple,
+                            shadowOffset: { width: 6, height: 6 },
+                            shadowOpacity: 1,
+                            shadowRadius: 0,
                         }}>
-                            <Text style={{
-                                fontFamily: 'Anton_400Regular',
-                                fontSize: gameType === "quiz" ? 24 : 64,
-                                color: colors.black,
-                                textAlign: 'center',
-                                paddingHorizontal: gameType === "quiz" ? spacing.md : 0,
-                            }}>
-                                {currentQuestion.expression}
+                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 18, color: colors.green, textAlign: "center", marginBottom: spacing.md, letterSpacing: 1 }}>
+                                🏎️ LIVE QUIZ RACE TRACK
+                            </Text>
+
+                            {/* Lane 1: YOU */}
+                            <View style={{ marginBottom: spacing.md }}>
+                                <View style={{ flexDirection: "row", justifyContent: "space-between", marginBottom: 6 }}>
+                                    <Text style={{ fontFamily: "Anton_400Regular", fontSize: 14, color: colors.green }}>
+                                        YOU (FINISHED ✅)
+                                    </Text>
+                                    <Text style={{ fontFamily: "Anton_400Regular", fontSize: 14, color: colors.white }}>
+                                        {questionsAnswered} / {totalQuestions} Qs ({score} pts)
+                                    </Text>
+                                </View>
+                                <View style={{
+                                    height: 20,
+                                    backgroundColor: colors.white + "20",
+                                    borderRadius: layout.borderRadius.pill,
+                                    borderWidth: 2,
+                                    borderColor: colors.white,
+                                    overflow: "hidden",
+                                    position: "relative",
+                                }}>
+                                    <View style={{
+                                        height: "100%",
+                                        width: `${Math.min(100, (questionsAnswered / totalQuestions) * 100)}%`,
+                                        backgroundColor: colors.green,
+                                    }} />
+                                </View>
+                            </View>
+
+                            {/* Lane 2: OPPONENT */}
+                            <View>
+                                <View style={{ flexDirection: "row", justifyContent: "space-between", marginBottom: 6 }}>
+                                    <Text style={{ fontFamily: "Anton_400Regular", fontSize: 14, color: colors.purple }}>
+                                        {opponent?.name || "OPPONENT"} {((opponent?.questionsAnswered ?? 0) >= totalQuestions) ? "(FINISHED ✅)" : "(SOLVING... 🧠)"}
+                                    </Text>
+                                    <Text style={{ fontFamily: "Anton_400Regular", fontSize: 14, color: colors.white }}>
+                                        {opponent?.questionsAnswered ?? 0} / {totalQuestions} Qs ({opponent?.score ?? 0} pts)
+                                    </Text>
+                                </View>
+                                <View style={{
+                                    height: 20,
+                                    backgroundColor: colors.white + "20",
+                                    borderRadius: layout.borderRadius.pill,
+                                    borderWidth: 2,
+                                    borderColor: colors.white,
+                                    overflow: "hidden",
+                                    position: "relative",
+                                }}>
+                                    <View style={{
+                                        height: "100%",
+                                        width: `${Math.min(100, ((opponent?.questionsAnswered ?? 0) / totalQuestions) * 100)}%`,
+                                        backgroundColor: colors.purple,
+                                    }} />
+                                </View>
+                            </View>
+                        </View>
+
+                        {/* Live Score Leader Status */}
+                        <View style={{ marginTop: spacing.xl, backgroundColor: colors.white, borderWidth: layout.cardBorderWidth, borderColor: colors.black, borderRadius: layout.borderRadius.lg, padding: spacing.md, width: "100%", maxWidth: 400 }}>
+                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 14, color: colors.black, textAlign: "center" }}>
+                                {score > (opponent?.score ?? 0)
+                                    ? "🔥 YOU ARE CURRENTLY LEADING IN SCORE!"
+                                    : score < (opponent?.score ?? 0)
+                                    ? "⚡ OPPONENT HAS MORE POINTS! HANG IN THERE!"
+                                    : "🤝 IT'S CURRENTLY A TIE! SO CLOSE!"}
                             </Text>
                         </View>
-                    </Animated.View>
-                </View>
+                    </View>
+                ) : (
+                    <>
+                        {/* Question Card (Centered & Big Font) */}
+                        <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
+                            <Animated.View style={[{ width: '100%' }, questionAnimStyle]}>
+                                <View style={{
+                                    backgroundColor: colors.white,
+                                    borderWidth: layout.cardBorderWidth,
+                                    borderColor: colors.black,
+                                    borderRadius: layout.borderRadius.xl,
+                                    paddingVertical: spacing.xl,
+                                    paddingHorizontal: spacing.md,
+                                    width: '100%',
+                                    minHeight: 180,
+                                    justifyContent: 'center',
+                                    alignItems: 'center',
+                                }}>
+                                    <Text style={{
+                                        fontFamily: 'Anton_400Regular',
+                                        fontSize: gameType === "quiz" ? 24 : 64,
+                                        color: colors.black,
+                                        textAlign: 'center',
+                                        paddingHorizontal: gameType === "quiz" ? spacing.md : 0,
+                                    }}>
+                                        {currentQuestion.expression}
+                                    </Text>
+                                </View>
+                            </Animated.View>
+                        </View>
 
-                {/* Options Grid */}
-                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.md, justifyContent: "space-between", marginBottom: spacing.xxxl }}>
-                    {currentQuestion.options.map((option: any, i: number) => {
-                        let state: "default" | "selected" | "correct" | "wrong" | "disabled" = "default";
-                        if (selectedOption !== null) {
-                            if (option === correctOption) {
-                                state = "correct";
-                            } else if (option === selectedOption && option !== correctOption) {
-                                state = "wrong";
-                            } else {
-                                state = "disabled";
-                            }
-                        }
+                        {/* Options Grid */}
+                        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.md, justifyContent: "space-between", marginBottom: spacing.xxxl }}>
+                            {currentQuestion.options.map((option: any, i: number) => {
+                                let state: "default" | "selected" | "correct" | "wrong" | "disabled" = "default";
+                                if (selectedOption !== null) {
+                                    if (option === correctOption) {
+                                        state = "correct";
+                                    } else if (option === selectedOption && option !== correctOption) {
+                                        state = "wrong";
+                                    } else {
+                                        state = "disabled";
+                                    }
+                                }
 
-                        return (
-                            <View key={`${questionIndex}-${i}`} style={{ width: "47%" }}>
-                                <AnswerButton 
-                                    label={option.toString()} 
-                                    state={state} 
-                                    disabled={selectedOption !== null}
-                                    onPress={() => handleAnswer(option)} 
-                                />
-                            </View>
-                        );
-                    })}
-                </View>
+                                return (
+                                    <View key={`${questionIndex}-${i}`} style={{ width: "47%" }}>
+                                        <AnswerButton 
+                                            label={option.toString()} 
+                                            state={state} 
+                                            disabled={selectedOption !== null}
+                                            onPress={() => handleAnswer(option)} 
+                                        />
+                                    </View>
+                                );
+                            })}
+                        </View>
+                    </>
+                )}
             </View>
         </View>
     );
