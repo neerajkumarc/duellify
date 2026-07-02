@@ -58,15 +58,17 @@ export function DuelOptionsScreen({
         </Animated.View>
 
         <Animated.View entering={FadeIn.springify()} style={{ gap: spacing.md }}>
-          {/* Quick Match Card */}
-          <View style={[styles.card, { backgroundColor: colors.white, padding: spacing.md }]}>
-            <Text style={styles.cardTag}>AUTOMATED</Text>
-            <Text style={[styles.cardTitle, { fontSize: 28, marginBottom: spacing.xs }]}>⚡ QUICK MATCH</Text>
-            <Text style={{ fontFamily: "Anton_400Regular", color: colors.black, fontSize: 14, marginBottom: spacing.md }}>
-              MATCH RANDOMLY WITH ANY ONLINE PLAYER INSTANTLY!
-            </Text>
-            <CTAButton label="⚡ FIND MATCH" color="green" onPress={handleQuickMatch} />
-          </View>
+          {/* Quick Match Card - Disabled for Custom Topic / Quiz */}
+          {selectedGame !== "quiz" && (
+            <View style={[styles.card, { backgroundColor: colors.white, padding: spacing.md }]}>
+              <Text style={styles.cardTag}>AUTOMATED</Text>
+              <Text style={[styles.cardTitle, { fontSize: 28, marginBottom: spacing.xs }]}>⚡ QUICK MATCH</Text>
+              <Text style={{ fontFamily: "Anton_400Regular", color: colors.black, fontSize: 14, marginBottom: spacing.md }}>
+                MATCH RANDOMLY WITH ANY ONLINE PLAYER INSTANTLY!
+              </Text>
+              <CTAButton label="⚡ FIND MATCH" color="green" onPress={handleQuickMatch} />
+            </View>
+          )}
 
           {/* Friends Duel Card */}
           <View style={[styles.card, { backgroundColor: colors.white, padding: spacing.md }]}>

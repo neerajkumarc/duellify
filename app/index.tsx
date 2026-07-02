@@ -595,6 +595,7 @@ export default function HomeScreen() {
 
   // Matchmaking (Quick Match) Logic
   const handleQuickMatch = async () => {
+    if (selectedGame === "quiz") return;
     setIsSearchingMatch(true);
     try {
       // Find waiting pool host !== us
