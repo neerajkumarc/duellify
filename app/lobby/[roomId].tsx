@@ -11,8 +11,6 @@ import {
     ActivityIndicator,
 } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { db } from "@/lib/db";
-import { quizCache } from "@/lib/quizCache";
 import QRCode from "react-native-qrcode-svg";
 import Animated, {
     FadeInDown,
@@ -24,147 +22,280 @@ import Animated, {
     withSequence,
     Easing,
 } from "react-native-reanimated";
-import { Ionicons } from "@expo/vector-icons";
 import * as Clipboard from "expo-clipboard";
 import * as Linking from "expo-linking";
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { getStoredSession } from "@/lib/api";
+import {
+    DuelRoomClient,
+    getSharedPresenceClient,
+    type DuelPlayerSnapshot,
+    type DuelServerMessage,
+    type GameType,
+} from "@/lib/realtime";
 import { colors, layout, spacing } from "../../constants/theme";
 import { CTAButton } from "../../components/Button";
+
+function parseGameType(raw?: string): GameType {
+    if (raw === "tug" || raw === "quiz" || raw === "math") {
+        return raw;
+    }
+    return "math";
+}
 
 export default function LobbyScreen() {
     const { roomId, isHost, autoStart, gameType } = useLocalSearchParams<{
         roomId: string;
-        isHost: string;
+        isHost?: string;
         autoStart?: string;
         gameType?: string;
     }>();
     const router = useRouter();
+
+    const normalizedRoomId = (roomId || "").trim().toUpperCase();
+    const paramIsHost = isHost === "true";
+    const initialParamGameType = parseGameType(gameType);
+
     const [copied, setCopied] = useState(false);
     const [userName, setUserName] = useState<string | null>(null);
     const [profileId, setProfileId] = useState<string | null>(null);
+    const [authToken, setAuthToken] = useState<string | null>(null);
     const [isLoading, setIsLoading] = useState(true);
+
+    const [players, setPlayers] = useState<DuelPlayerSnapshot[]>([]);
+    const [activeGameType, setActiveGameType] = useState<GameType>(initialParamGameType);
     const [topicInput, setTopicInput] = useState("General Knowledge");
+    const [activeTopic, setActiveTopic] = useState("General Knowledge");
     const [questionCount, setQuestionCount] = useState<number>(15);
+    const [activeQuestionCount, setActiveQuestionCount] = useState<number>(15);
     const [isGenerating, setIsGenerating] = useState(false);
+    const [roomError, setRoomError] = useState<string | null>(null);
+
+    const clientRef = useRef<DuelRoomClient | null>(null);
+    const navigatingToDuelRef = useRef(false);
+    const hasEditedConfigRef = useRef(false);
+    const hasAutoStartedRef = useRef(false);
+    const effectiveIsHostRef = useRef(paramIsHost);
 
     useEffect(() => {
-        const checkName = async () => {
+        let cancelled = false;
+
+        const checkSession = async () => {
             try {
-                const storedName = await AsyncStorage.getItem("userName");
-                const storedProfileId = await AsyncStorage.getItem("profileId");
-                
-                if (storedName && storedProfileId) {
-                    setUserName(storedName);
-                    setProfileId(storedProfileId);
-                    // Update status in database to in-lobby
-                    db.transact([
-                        db.tx.profiles[storedProfileId].update({
-                            status: "in-lobby",
-                            lastActiveAt: Date.now()
-                        })
-                    ]);
+                const session = await getStoredSession();
+                if (cancelled) return;
+
+                if (session.authToken && session.profileId && session.userName && normalizedRoomId) {
+                    setAuthToken(session.authToken);
+                    setProfileId(session.profileId);
+                    setUserName(session.userName);
                 } else {
                     router.replace({
                         pathname: "/",
-                        params: { redirectRoomId: roomId, gameType }
+                        params: { redirectRoomId: normalizedRoomId || roomId, gameType },
                     });
                 }
             } catch {
-                router.replace({
-                    pathname: "/",
-                    params: { redirectRoomId: roomId, gameType }
-                });
+                if (!cancelled) {
+                    router.replace({
+                        pathname: "/",
+                        params: { redirectRoomId: normalizedRoomId || roomId, gameType },
+                    });
+                }
             } finally {
-                setIsLoading(false);
+                if (!cancelled) {
+                    setIsLoading(false);
+                }
             }
         };
-        checkName();
-    }, [roomId, router]);
 
-    // Update profile status back to idle on unmount
-    useEffect(() => {
+        checkSession();
+
         return () => {
-            if (profileId) {
-                db.transact([
-                    db.tx.profiles[profileId].update({
-                        status: "idle",
-                        lastActiveAt: Date.now()
-                    })
-                ]);
+            cancelled = true;
+        };
+    }, [normalizedRoomId, roomId, gameType, router]);
+
+    const mePlayer = profileId ? players.find((p) => p.profileId === profileId) : undefined;
+    const effectiveIsHost = mePlayer ? mePlayer.isHost : paramIsHost;
+    effectiveIsHostRef.current = effectiveIsHost;
+
+    const opponent = profileId
+        ? players.find((p) => p.profileId !== profileId && p.connected) ??
+          players.find((p) => p.profileId !== profileId)
+        : undefined;
+    const opponentName = opponent && opponent.connected ? opponent.name : null;
+
+    // Connect shared PresenceClient ("in-lobby") and room DuelRoomClient
+    useEffect(() => {
+        if (!authToken || !profileId || !userName || !normalizedRoomId) return;
+
+        navigatingToDuelRef.current = false;
+
+        const presence = getSharedPresenceClient();
+        void presence.connect(authToken);
+        presence.setStatus("in-lobby");
+
+        const client = new DuelRoomClient(normalizedRoomId);
+        clientRef.current = client;
+
+        const navigateToDuel = (params: {
+            startedAt: number;
+            endsAt: number;
+            gameType: GameType;
+            quizTopic: string;
+            questionCount: number;
+            isHost: boolean;
+        }) => {
+            if (navigatingToDuelRef.current) return;
+            navigatingToDuelRef.current = true;
+            router.replace({
+                pathname: "/duel/[roomId]",
+                params: {
+                    roomId: normalizedRoomId,
+                    name: userName,
+                    startedAt: String(params.startedAt),
+                    endsAt: String(params.endsAt),
+                    gameType: params.gameType,
+                    isHost: String(params.isHost),
+                    questionCount: String(params.questionCount),
+                    quizTopic: params.quizTopic,
+                },
+            });
+        };
+
+        const unsubscribe = client.subscribe((msg: DuelServerMessage) => {
+            switch (msg.type) {
+                case "room_state": {
+                    setPlayers(msg.players);
+                    setActiveGameType(msg.gameType);
+                    setActiveTopic(msg.quizTopic || "General Knowledge");
+                    setActiveQuestionCount(msg.questionCount || 15);
+                    setIsGenerating(msg.isGenerating);
+
+                    const me = msg.players.find((p) => p.profileId === profileId);
+                    const amHost = me ? me.isHost : paramIsHost;
+                    effectiveIsHostRef.current = amHost;
+
+                    if (!hasEditedConfigRef.current) {
+                        if (msg.quizTopic) setTopicInput(msg.quizTopic);
+                        if (msg.questionCount) setQuestionCount(msg.questionCount);
+                    }
+
+                    if (
+                        (msg.phase === "countdown" || msg.phase === "playing" || msg.phase === "finished") &&
+                        msg.startedAt &&
+                        msg.endsAt
+                    ) {
+                        navigateToDuel({
+                            startedAt: msg.startedAt,
+                            endsAt: msg.endsAt,
+                            gameType: msg.gameType,
+                            quizTopic: msg.quizTopic || "General Knowledge",
+                            questionCount: msg.questionCount || 15,
+                            isHost: amHost,
+                        });
+                    }
+                    break;
+                }
+                case "player_presence": {
+                    setPlayers(msg.players);
+                    break;
+                }
+                case "config_updated": {
+                    setActiveGameType(msg.gameType);
+                    setActiveTopic(msg.quizTopic);
+                    setActiveQuestionCount(msg.questionCount);
+                    if (!effectiveIsHostRef.current) {
+                        setTopicInput(msg.quizTopic);
+                        setQuestionCount(msg.questionCount);
+                    }
+                    break;
+                }
+                case "generating_quiz": {
+                    setIsGenerating(msg.isGenerating);
+                    if (msg.topic) {
+                        setActiveTopic(msg.topic);
+                    }
+                    if (typeof msg.questionCount === "number") {
+                        setActiveQuestionCount(msg.questionCount);
+                    }
+                    break;
+                }
+                case "game_starting": {
+                    setIsGenerating(false);
+                    navigateToDuel({
+                        startedAt: msg.startedAt,
+                        endsAt: msg.endsAt,
+                        gameType: msg.gameType,
+                        quizTopic: msg.quizTopic || "General Knowledge",
+                        questionCount: msg.questionCount || 15,
+                        isHost: effectiveIsHostRef.current,
+                    });
+                    break;
+                }
+                case "error": {
+                    setIsGenerating(false);
+                    if (msg.code === "UNAUTHORIZED") {
+                        router.replace({
+                            pathname: "/",
+                            params: { redirectRoomId: normalizedRoomId, gameType },
+                        });
+                    } else if (msg.code === "ROOM_FULL") {
+                        setRoomError(msg.message || "This room already has 2 players.");
+                    } else {
+                        alert(msg.message || "Could not start match. Please try again.");
+                    }
+                    break;
+                }
+            }
+        });
+
+        void client.connect(authToken);
+        client.join({
+            gameType: paramIsHost || autoStart === "true" ? initialParamGameType : undefined,
+            quizTopic:
+                paramIsHost && initialParamGameType === "quiz"
+                    ? "General Knowledge"
+                    : undefined,
+            questionCount: paramIsHost && initialParamGameType === "quiz" ? 15 : undefined,
+        });
+
+        return () => {
+            unsubscribe();
+            client.disconnect();
+            if (clientRef.current === client) {
+                clientRef.current = null;
+            }
+            if (!navigatingToDuelRef.current) {
+                presence.setStatus("idle");
             }
         };
-    }, [profileId]);
+    }, [
+        authToken,
+        profileId,
+        userName,
+        normalizedRoomId,
+        paramIsHost,
+        autoStart,
+        initialParamGameType,
+        gameType,
+        router,
+    ]);
 
-    const room = db.room("duel", roomId!);
-
-    const { user: myPresence, peers, publishPresence } = db.rooms.usePresence(
-        room,
-        {
-            initialPresence: {
-                name: userName || "Player",
-                score: 0,
-                isReady: false,
-                currentAnswer: null,
-                questionsAnswered: 0,
-            },
-        }
-    );
-
-    const peerList = Object.entries(peers);
-    const opponentEntry = peerList[0];
-    const opponentName = opponentEntry ? opponentEntry[1].name : null;
-
-    // Find host's gameType from peers if we are guest, otherwise use our local gameType
-    const hostPeer = peerList.find(([_, peer]) => peer.isHost && peer.gameType);
-    const activeGameType = isHost === "true" ? (gameType || "math") : (hostPeer?.[1]?.gameType || "math");
-
-    const activeTopic = isHost === "true" ? topicInput : (hostPeer?.[1]?.quizTopic || "General Knowledge");
-    const activeQuestionCount = isHost === "true" ? questionCount : (hostPeer?.[1]?.questionCount || 15);
-    const isHostGenerating = hostPeer?.[1]?.isGenerating === true;
-    const generating = isGenerating || isHostGenerating;
-
-    const hasPublishedPresence = useRef(false);
-
+    // Debounced sync of quiz topic & questionCount changes from Host -> DuelRoom DO
     useEffect(() => {
-        if (userName && !hasPublishedPresence.current) {
-            publishPresence({
-                name: userName,
-                isHost: isHost === "true",
-                gameType: isHost === "true" ? (gameType || "math") : undefined,
-                quizTopic: isHost === "true" && (gameType || "math") === "quiz" ? topicInput : undefined,
-                questionCount: isHost === "true" && (gameType || "math") === "quiz" ? questionCount : undefined,
+        if (!effectiveIsHost || activeGameType !== "quiz" || !hasEditedConfigRef.current) {
+            return;
+        }
+        const timer = setTimeout(() => {
+            clientRef.current?.updateConfig({
+                gameType: "quiz",
+                quizTopic: topicInput.trim() || "General Knowledge",
+                questionCount,
             });
-            hasPublishedPresence.current = true;
-        }
-    }, [userName, publishPresence, isHost, gameType, topicInput, questionCount]);
-
-    // Live sync topic and questionCount changes from Host to Presence
-    useEffect(() => {
-        if (userName && isHost === "true" && activeGameType === "quiz") {
-            publishPresence({ quizTopic: topicInput, questionCount });
-        }
-    }, [topicInput, questionCount, userName, isHost, activeGameType, publishPresence]);
-
-    const publishStartGame = db.rooms.usePublishTopic(room, "startGame");
-
-    db.rooms.useTopicEffect(room, "startGame", (data) => {
-        if (!userName) return;
-        if (data.gameType === "quiz" && data.questions) {
-            quizCache.setQuestions(data.questions);
-            quizCache.setTopic(data.quizTopic || "General Knowledge");
-        }
-        router.replace({
-            pathname: "/duel/[roomId]",
-            params: {
-                roomId: roomId!,
-                name: userName,
-                startedAt: String(data.startedAt),
-                gameType: data.gameType || activeGameType,
-                isHost: isHost,
-                questionCount: String(data.questionCount || activeQuestionCount),
-            },
-        });
-    });
+        }, 200);
+        return () => clearTimeout(timer);
+    }, [topicInput, questionCount, effectiveIsHost, activeGameType]);
 
     // Pulse animation for waiting
     const pulseScale = useSharedValue(1);
@@ -180,101 +311,63 @@ export default function LobbyScreen() {
             -1,
             false
         );
-    }, []);
+    }, [pulseScale]);
 
     const pulseStyle = useAnimatedStyle(() => ({
         transform: [{ scale: pulseScale.value }],
     }));
 
-    const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL || "http://localhost:8787";
+    const handleTopicChange = (value: string) => {
+        hasEditedConfigRef.current = true;
+        setTopicInput(value);
+        setActiveTopic(value);
+    };
 
-    const handleStartGame = useCallback(async () => {
-        if (!userName) return;
+    const handleQuestionCountChange = (count: number) => {
+        hasEditedConfigRef.current = true;
+        setQuestionCount(count);
+        setActiveQuestionCount(count);
+    };
 
+    const handleStartGame = useCallback(() => {
+        if (!userName || !clientRef.current) return;
+
+        const resolvedTopic = topicInput.trim() || "General Knowledge";
         if (activeGameType === "quiz") {
-            try {
-                setIsGenerating(true);
-                publishPresence({ isGenerating: true });
-
-                const response = await fetch(`${BACKEND_URL}/api/v1/quiz/generate`, {
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json",
-                    },
-                    body: JSON.stringify({ topic: activeTopic, count: activeQuestionCount }),
-                });
-
-                if (!response.ok) {
-                    throw new Error("Failed to generate quiz questions");
-                }
-
-                const result = await response.json();
-                if (result.ok && Array.isArray(result.questions)) {
-                    quizCache.setQuestions(result.questions);
-                    quizCache.setTopic(activeTopic);
-
-                    const startedAt = Date.now() + 3000;
-                    publishStartGame({
-                        startedAt,
-                        gameType: "quiz",
-                        quizTopic: activeTopic,
-                        questions: result.questions,
-                        questionCount: activeQuestionCount,
-                    });
-
-                    publishPresence({ isGenerating: false });
-
-                    router.replace({
-                        pathname: "/duel/[roomId]",
-                        params: {
-                            roomId: roomId!,
-                            name: userName,
-                            startedAt: String(startedAt),
-                            gameType: "quiz",
-                            isHost: "true",
-                            questionCount: String(activeQuestionCount),
-                        },
-                    });
-                } else {
-                    throw new Error("Invalid response format");
-                }
-            } catch (error) {
-                console.error("Error generating quiz:", error);
-                alert("Could not generate quiz. Please check backend connection.");
-                setIsGenerating(false);
-                publishPresence({ isGenerating: false });
-            }
-        } else {
-            // 3 second countdown
-            const startedAt = Date.now() + 3000;
-            publishStartGame({ startedAt, gameType: activeGameType });
-            router.replace({
-                pathname: "/duel/[roomId]",
-                params: {
-                    roomId: roomId!,
-                    name: userName,
-                    startedAt: String(startedAt),
-                    gameType: activeGameType,
-                    isHost: isHost,
-                },
-            });
+            setIsGenerating(true);
+            setActiveTopic(resolvedTopic);
         }
-    }, [publishStartGame, roomId, userName, router, activeGameType, activeTopic, activeQuestionCount, publishPresence]);
+
+        clientRef.current.startGame({
+            gameType: activeGameType,
+            quizTopic: activeGameType === "quiz" ? resolvedTopic : undefined,
+            questionCount: activeGameType === "quiz" ? questionCount : undefined,
+        });
+    }, [userName, activeGameType, topicInput, questionCount]);
 
     // Handle autostart for quick match matchmaking
     useEffect(() => {
-        if (autoStart === "true" && isHost === "true" && opponentName) {
+        if (autoStart === "true" && effectiveIsHost && opponentName && !hasAutoStartedRef.current) {
             const timer = setTimeout(() => {
-                handleStartGame();
+                if (!hasAutoStartedRef.current) {
+                    hasAutoStartedRef.current = true;
+                    handleStartGame();
+                }
             }, 1500);
             return () => clearTimeout(timer);
         }
-    }, [autoStart, isHost, opponentName, handleStartGame]);
+    }, [autoStart, effectiveIsHost, opponentName, handleStartGame]);
+
+    const displayedTopic = effectiveIsHost ? topicInput : activeTopic;
+    const displayedQuestionCount = effectiveIsHost ? questionCount : activeQuestionCount;
 
     const origin = Platform.OS === "web" && typeof window !== "undefined" ? window.location.origin : "";
-    const shareUrl = Platform.OS === "web"
-        ? `${origin}/lobby/${roomId}?gameType=${activeGameType}`
-        : Linking.createURL(`/lobby/${roomId}`, { queryParams: { gameType: activeGameType } });
+    const shareUrl =
+        Platform.OS === "web"
+            ? `${origin}/lobby/${normalizedRoomId}?gameType=${activeGameType}`
+            : Linking.createURL(`/lobby/${normalizedRoomId}`, {
+                  queryParams: { gameType: activeGameType },
+              });
 
     const handleCopy = async () => {
         await Clipboard.setStringAsync(shareUrl);
@@ -285,28 +378,94 @@ export default function LobbyScreen() {
     const handleShare = async () => {
         try {
             await Share.share({
-                title: activeGameType === "tug" ? "Math Tug of War Duel" : "Math Duel",
-                message: `Join my ${activeGameType === "tug" ? "Math Tug of War" : "Math"} Duel! Room code: ${roomId}\nOr tap this link to join: ${shareUrl}`,
+                title:
+                    activeGameType === "tug"
+                        ? "Math Tug of War Duel"
+                        : activeGameType === "quiz"
+                          ? "AI Quiz Duel"
+                          : "Math Duel",
+                message: `Join my ${
+                    activeGameType === "tug"
+                        ? "Math Tug of War"
+                        : activeGameType === "quiz"
+                          ? "AI Quiz"
+                          : "Math"
+                } Duel! Room code: ${normalizedRoomId}\nOr tap this link to join: ${shareUrl}`,
                 url: shareUrl,
             });
-        } catch { }
+        } catch {}
     };
 
     if (isLoading || !userName) {
         return <View style={{ flex: 1, backgroundColor: colors.bgBlack }} />;
     }
 
-    if (generating) {
+    if (roomError) {
         return (
-            <View style={{ flex: 1, backgroundColor: colors.bgBlack, justifyContent: "center", alignItems: "center", padding: spacing.xl }}>
+            <View
+                style={{
+                    flex: 1,
+                    backgroundColor: colors.bgBlack,
+                    justifyContent: "center",
+                    alignItems: "center",
+                    padding: spacing.xl,
+                    gap: spacing.lg,
+                }}
+            >
+                <View style={[styles.playerCard, { backgroundColor: colors.wrong, maxWidth: 340, width: "100%" }]}>
+                    <Text style={[styles.playerName, { color: colors.white, textAlign: "center", flex: 1 }]}>
+                        {roomError}
+                    </Text>
+                </View>
+                <View style={{ width: "100%", maxWidth: 340 }}>
+                    <CTAButton label="← BACK HOME" color="white" onPress={() => router.replace("/")} />
+                </View>
+            </View>
+        );
+    }
+
+    if (isGenerating) {
+        return (
+            <View
+                style={{
+                    flex: 1,
+                    backgroundColor: colors.bgBlack,
+                    justifyContent: "center",
+                    alignItems: "center",
+                    padding: spacing.xl,
+                }}
+            >
                 <ActivityIndicator size="large" color={colors.blue} />
-                <Text style={{ fontFamily: 'Anton_400Regular', color: colors.blue, fontSize: 28, marginTop: 24, textAlign: 'center' }}>
+                <Text
+                    style={{
+                        fontFamily: "Anton_400Regular",
+                        color: colors.blue,
+                        fontSize: 28,
+                        marginTop: 24,
+                        textAlign: "center",
+                    }}
+                >
                     GENERATING AI QUIZ...
                 </Text>
-                <Text style={{ fontFamily: 'Anton_400Regular', color: colors.white, fontSize: 18, marginTop: 12, textAlign: 'center' }}>
-                    TOPIC: "{activeTopic}"
+                <Text
+                    style={{
+                        fontFamily: "Anton_400Regular",
+                        color: colors.white,
+                        fontSize: 18,
+                        marginTop: 12,
+                        textAlign: "center",
+                    }}
+                >
+                    TOPIC: &quot;{displayedTopic || "General Knowledge"}&quot;
                 </Text>
-                <Text style={{ fontFamily: 'Anton_400Regular', color: colors.white + "50", fontSize: 14, marginTop: 16 }}>
+                <Text
+                    style={{
+                        fontFamily: "Anton_400Regular",
+                        color: colors.white + "50",
+                        fontSize: 14,
+                        marginTop: 16,
+                    }}
+                >
                     Creating custom DeepSeek questions 🧠
                 </Text>
             </View>
@@ -317,9 +476,13 @@ export default function LobbyScreen() {
         return (
             <View style={{ flex: 1, backgroundColor: colors.bgBlack, justifyContent: "center", alignItems: "center" }}>
                 <Animated.View style={pulseStyle}>
-                    <Text style={{ fontFamily: 'Anton_400Regular', color: colors.green, fontSize: 36 }}>FINDING MATCH...</Text>
+                    <Text style={{ fontFamily: "Anton_400Regular", color: colors.green, fontSize: 36 }}>
+                        FINDING MATCH...
+                    </Text>
                 </Animated.View>
-                <Text style={{ fontFamily: 'Anton_400Regular', color: colors.white, fontSize: 20, marginTop: 16 }}>ESTIMATED WAIT: {"<"} 10S</Text>
+                <Text style={{ fontFamily: "Anton_400Regular", color: colors.white, fontSize: 20, marginTop: 16 }}>
+                    ESTIMATED WAIT: {"<"} 10S
+                </Text>
             </View>
         );
     }
@@ -340,26 +503,41 @@ export default function LobbyScreen() {
                 <TouchableOpacity onPress={() => router.replace("/")} style={styles.backButton}>
                     <Text style={styles.backButtonText}>← BACK</Text>
                 </TouchableOpacity>
-                <Animated.View entering={FadeInDown.delay(100).duration(400)} style={{ flex: 1, alignItems: "center", marginLeft: -48 }}>
+                <Animated.View
+                    entering={FadeInDown.delay(100).duration(400)}
+                    style={{ flex: 1, alignItems: "center", marginLeft: -48 }}
+                >
                     <Text style={styles.headerTitle} numberOfLines={1}>
-                        {activeGameType === "tug" ? "TUG OF WAR LOBBY" : activeGameType === "quiz" ? "AI QUIZ LOBBY" : "MATH DUEL LOBBY"}
+                        {activeGameType === "tug"
+                            ? "TUG OF WAR LOBBY"
+                            : activeGameType === "quiz"
+                              ? "AI QUIZ LOBBY"
+                              : "MATH DUEL LOBBY"}
                     </Text>
                 </Animated.View>
             </View>
 
             {/* Topic Selection & Length Card (Only for Quiz mode) */}
             {activeGameType === "quiz" && (
-                <Animated.View entering={FadeInDown.delay(150).duration(400)} style={{ width: "100%", maxWidth: 360, marginBottom: spacing.lg }}>
-                    <View style={[styles.playerCard, { backgroundColor: colors.white, flexDirection: "column", alignItems: "stretch", gap: 14 }]}>
+                <Animated.View
+                    entering={FadeInDown.delay(150).duration(400)}
+                    style={{ width: "100%", maxWidth: 360, marginBottom: spacing.lg }}
+                >
+                    <View
+                        style={[
+                            styles.playerCard,
+                            { backgroundColor: colors.white, flexDirection: "column", alignItems: "stretch", gap: 14 },
+                        ]}
+                    >
                         {/* Topic Header */}
                         <Text style={{ fontFamily: "Anton_400Regular", color: colors.black, fontSize: 16 }}>
-                            {isHost === "true" ? "🧠 SET QUIZ TOPIC" : "🧠 QUIZ TOPIC"}
+                            {effectiveIsHost ? "🧠 SET QUIZ TOPIC" : "🧠 QUIZ TOPIC"}
                         </Text>
-                        {isHost === "true" ? (
+                        {effectiveIsHost ? (
                             <View style={{ gap: 8 }}>
                                 <TextInput
                                     value={topicInput}
-                                    onChangeText={setTopicInput}
+                                    onChangeText={handleTopicChange}
                                     placeholder="e.g. Science, Pop Culture, Anime"
                                     placeholderTextColor={colors.black + "50"}
                                     style={styles.topicInput}
@@ -369,9 +547,10 @@ export default function LobbyScreen() {
                                     {["Science", "History", "Pop Culture", "Gaming"].map((suggestion) => (
                                         <TouchableOpacity
                                             key={suggestion}
-                                            onPress={() => setTopicInput(suggestion)}
+                                            onPress={() => handleTopicChange(suggestion)}
                                             style={{
-                                                backgroundColor: topicInput === suggestion ? colors.blue : colors.offwhite,
+                                                backgroundColor:
+                                                    topicInput === suggestion ? colors.blue : colors.offwhite,
                                                 borderWidth: 1.5,
                                                 borderColor: colors.black,
                                                 borderRadius: layout.borderRadius.pill,
@@ -379,7 +558,13 @@ export default function LobbyScreen() {
                                                 paddingVertical: 4,
                                             }}
                                         >
-                                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 11, color: colors.black }}>
+                                            <Text
+                                                style={{
+                                                    fontFamily: "Anton_400Regular",
+                                                    fontSize: 11,
+                                                    color: colors.black,
+                                                }}
+                                            >
                                                 {suggestion.toUpperCase()}
                                             </Text>
                                         </TouchableOpacity>
@@ -388,25 +573,30 @@ export default function LobbyScreen() {
                             </View>
                         ) : (
                             <View style={styles.topicDisplayContainer}>
-                                <Text style={styles.topicDisplayText}>
-                                    {activeTopic}
-                                </Text>
+                                <Text style={styles.topicDisplayText}>{displayedTopic}</Text>
                             </View>
                         )}
 
                         {/* Question Count Selector (Host) or Display (Guest) */}
-                        <View style={{ borderTopWidth: 1.5, borderTopColor: colors.black + "20", paddingTop: 10, gap: 8 }}>
+                        <View
+                            style={{
+                                borderTopWidth: 1.5,
+                                borderTopColor: colors.black + "20",
+                                paddingTop: 10,
+                                gap: 8,
+                            }}
+                        >
                             <Text style={{ fontFamily: "Anton_400Regular", color: colors.black, fontSize: 14 }}>
-                                🎯 NUMBER OF QUESTIONS: {activeQuestionCount}
+                                🎯 NUMBER OF QUESTIONS: {displayedQuestionCount}
                             </Text>
-                            {isHost === "true" ? (
+                            {effectiveIsHost ? (
                                 <View style={{ flexDirection: "row", gap: 8 }}>
                                     {[15, 20, 25, 30].map((count) => {
                                         const isSelected = questionCount === count;
                                         return (
                                             <TouchableOpacity
                                                 key={count}
-                                                onPress={() => setQuestionCount(count)}
+                                                onPress={() => handleQuestionCountChange(count)}
                                                 style={{
                                                     flex: 1,
                                                     backgroundColor: isSelected ? colors.green : colors.offwhite,
@@ -416,12 +606,21 @@ export default function LobbyScreen() {
                                                     paddingVertical: 6,
                                                     alignItems: "center",
                                                     shadowColor: colors.black,
-                                                    shadowOffset: { width: isSelected ? 2 : 0, height: isSelected ? 2 : 0 },
+                                                    shadowOffset: {
+                                                        width: isSelected ? 2 : 0,
+                                                        height: isSelected ? 2 : 0,
+                                                    },
                                                     shadowOpacity: 1,
                                                     shadowRadius: 0,
                                                 }}
                                             >
-                                                <Text style={{ fontFamily: "Anton_400Regular", fontSize: 14, color: colors.black }}>
+                                                <Text
+                                                    style={{
+                                                        fontFamily: "Anton_400Regular",
+                                                        fontSize: 14,
+                                                        color: colors.black,
+                                                    }}
+                                                >
                                                     {count}
                                                 </Text>
                                             </TouchableOpacity>
@@ -429,9 +628,25 @@ export default function LobbyScreen() {
                                     })}
                                 </View>
                             ) : (
-                                <View style={{ backgroundColor: colors.offwhite, borderWidth: 1.5, borderColor: colors.black, borderRadius: layout.borderRadius.md, paddingVertical: 6, paddingHorizontal: 12, alignItems: "center" }}>
-                                    <Text style={{ fontFamily: "Anton_400Regular", fontSize: 13, color: colors.black }}>
-                                        {activeQuestionCount} QUESTIONS MATCH
+                                <View
+                                    style={{
+                                        backgroundColor: colors.offwhite,
+                                        borderWidth: 1.5,
+                                        borderColor: colors.black,
+                                        borderRadius: layout.borderRadius.md,
+                                        paddingVertical: 6,
+                                        paddingHorizontal: 12,
+                                        alignItems: "center",
+                                    }}
+                                >
+                                    <Text
+                                        style={{
+                                            fontFamily: "Anton_400Regular",
+                                            fontSize: 13,
+                                            color: colors.black,
+                                        }}
+                                    >
+                                        {displayedQuestionCount} QUESTIONS MATCH
                                     </Text>
                                 </View>
                             )}
@@ -441,45 +656,71 @@ export default function LobbyScreen() {
             )}
 
             {/* QR Code and Room Code (Only for Host) */}
-            {isHost === "true" && (
-                <Animated.View entering={FadeInDown.delay(200).duration(400)} style={{ flexDirection: "row", alignItems: "center", width: "100%", maxWidth: 360, marginBottom: spacing.lg, gap: 16 }}>
+            {effectiveIsHost && (
+                <Animated.View
+                    entering={FadeInDown.delay(200).duration(400)}
+                    style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        width: "100%",
+                        maxWidth: 360,
+                        marginBottom: spacing.lg,
+                        gap: 16,
+                    }}
+                >
                     {/* QR Code (Left) */}
                     <View style={styles.qrContainer}>
-                        <QRCode value={roomId || "none"} size={120} color={colors.black} backgroundColor={colors.white} />
+                        <QRCode
+                            value={normalizedRoomId || "none"}
+                            size={120}
+                            color={colors.black}
+                            backgroundColor={colors.white}
+                        />
                     </View>
-                    
+
                     {/* Room Code & Actions (Right) */}
                     <View style={{ flex: 1, gap: 8 }}>
                         {/* Room Code */}
                         <View style={[styles.codeContainer, { borderRadius: layout.borderRadius.pill }]}>
-                            <Text style={styles.codeText}>
-                                {roomId}
-                            </Text>
+                            <Text style={styles.codeText}>{normalizedRoomId}</Text>
                         </View>
- 
+
                         {/* Copy Button */}
-                        <TouchableOpacity onPress={handleCopy} activeOpacity={0.7} style={[styles.actionButton, { backgroundColor: colors.white, borderRadius: layout.borderRadius.pill }]}>
-                            <Text style={styles.actionButtonText}>
-                                {copied ? "COPIED ✅" : "COPY"}
-                            </Text>
+                        <TouchableOpacity
+                            onPress={handleCopy}
+                            activeOpacity={0.7}
+                            style={[
+                                styles.actionButton,
+                                { backgroundColor: colors.white, borderRadius: layout.borderRadius.pill },
+                            ]}
+                        >
+                            <Text style={styles.actionButtonText}>{copied ? "COPIED ✅" : "COPY"}</Text>
                         </TouchableOpacity>
- 
+
                         {/* Share Button */}
-                        <TouchableOpacity onPress={handleShare} activeOpacity={0.7} style={[styles.actionButton, { backgroundColor: colors.purple, borderRadius: layout.borderRadius.pill }]}>
-                            <Text style={styles.actionButtonText}>
-                                SHARE 🚀
-                            </Text>
+                        <TouchableOpacity
+                            onPress={handleShare}
+                            activeOpacity={0.7}
+                            style={[
+                                styles.actionButton,
+                                { backgroundColor: colors.purple, borderRadius: layout.borderRadius.pill },
+                            ]}
+                        >
+                            <Text style={styles.actionButtonText}>SHARE 🚀</Text>
                         </TouchableOpacity>
                     </View>
                 </Animated.View>
             )}
- 
+
             {/* Players */}
-            <Animated.View entering={FadeInUp.delay(300).duration(400)} style={{ width: "100%", maxWidth: 340, gap: 12, marginBottom: spacing.xl }}>
+            <Animated.View
+                entering={FadeInUp.delay(300).duration(400)}
+                style={{ width: "100%", maxWidth: 340, gap: 12, marginBottom: spacing.xl }}
+            >
                 {/* Player 1 (You) */}
                 <View style={[styles.playerCard, { backgroundColor: colors.green }]}>
                     <View style={[styles.avatar, { backgroundColor: colors.white }]}>
-                        <Text style={styles.avatarText}>{(userName || 'P').charAt(0).toUpperCase()}</Text>
+                        <Text style={styles.avatarText}>{(userName || "P").charAt(0).toUpperCase()}</Text>
                     </View>
                     <View style={{ flex: 1 }}>
                         <Text style={styles.playerName}>{userName}</Text>
@@ -502,7 +743,7 @@ export default function LobbyScreen() {
                     {opponentName ? (
                         <>
                             <View style={[styles.avatar, { backgroundColor: colors.purple }]}>
-                                <Text style={styles.avatarText}>{(opponentName || 'O').charAt(0).toUpperCase()}</Text>
+                                <Text style={styles.avatarText}>{opponentName.charAt(0).toUpperCase()}</Text>
                             </View>
                             <View style={{ flex: 1 }}>
                                 <Text style={styles.playerName}>{opponentName}</Text>
@@ -511,7 +752,13 @@ export default function LobbyScreen() {
                         </>
                     ) : (
                         <>
-                            <Animated.View style={[styles.avatar, { backgroundColor: colors.offwhite, borderStyle: "dashed" }, pulseStyle]}>
+                            <Animated.View
+                                style={[
+                                    styles.avatar,
+                                    { backgroundColor: colors.offwhite, borderStyle: "dashed" },
+                                    pulseStyle,
+                                ]}
+                            >
                                 <Text style={styles.avatarText}>⏳</Text>
                             </Animated.View>
                             <View style={{ flex: 1 }}>
@@ -524,23 +771,24 @@ export default function LobbyScreen() {
             </Animated.View>
 
             {/* Start Button */}
-            {isHost === "true" && (
-                <Animated.View entering={FadeInUp.delay(400).duration(400)} style={{ width: "100%", maxWidth: 340 }}>
-                    <CTAButton 
-                        label="🚀 START DUEL" 
-                        color="green" 
-                        disabled={!opponentName} 
-                        onPress={handleStartGame} 
+            {effectiveIsHost && (
+                <Animated.View
+                    entering={FadeInUp.delay(400).duration(400)}
+                    style={{ width: "100%", maxWidth: 340 }}
+                >
+                    <CTAButton
+                        label="🚀 START DUEL"
+                        color="green"
+                        disabled={!opponentName}
+                        onPress={handleStartGame}
                     />
                 </Animated.View>
             )}
 
-            {isHost !== "true" && (
+            {!effectiveIsHost && (
                 <Animated.View entering={FadeInUp.delay(400).duration(400)}>
                     <View style={[styles.playerCard, { backgroundColor: colors.yellow }]}>
-                        <Text style={[styles.playerName, { textAlign: 'center' }]}>
-                            WAITING FOR HOST... ⏳
-                        </Text>
+                        <Text style={[styles.playerName, { textAlign: "center" }]}>WAITING FOR HOST... ⏳</Text>
                     </View>
                 </Animated.View>
             )}
@@ -559,12 +807,12 @@ const styles = StyleSheet.create({
         zIndex: 10,
     },
     backButtonText: {
-        fontFamily: 'Anton_400Regular',
+        fontFamily: "Anton_400Regular",
         fontSize: 16,
         color: colors.black,
     },
     headerTitle: {
-        fontFamily: 'Anton_400Regular',
+        fontFamily: "Anton_400Regular",
         fontSize: 48,
         color: colors.white,
         textAlign: "center",
@@ -587,7 +835,7 @@ const styles = StyleSheet.create({
     codeText: {
         color: colors.black,
         fontSize: 24,
-        fontFamily: 'Anton_400Regular',
+        fontFamily: "Anton_400Regular",
         letterSpacing: 2,
     },
     actionButton: {
@@ -601,7 +849,7 @@ const styles = StyleSheet.create({
     },
     actionButtonText: {
         color: colors.black,
-        fontFamily: 'Anton_400Regular',
+        fontFamily: "Anton_400Regular",
         fontSize: 16,
     },
     playerCard: {
@@ -623,19 +871,19 @@ const styles = StyleSheet.create({
         borderColor: colors.black,
     },
     avatarText: {
-        fontFamily: 'Anton_400Regular',
+        fontFamily: "Anton_400Regular",
         fontSize: 28,
         color: colors.black,
     },
     playerName: {
         color: colors.black,
         fontSize: 24,
-        fontFamily: 'Anton_400Regular',
+        fontFamily: "Anton_400Regular",
     },
     playerStatus: {
         color: colors.black,
         fontSize: 14,
-        fontFamily: 'Anton_400Regular',
+        fontFamily: "Anton_400Regular",
     },
     youBadge: {
         backgroundColor: colors.black,
@@ -646,7 +894,7 @@ const styles = StyleSheet.create({
     youBadgeText: {
         color: colors.white,
         fontSize: 14,
-        fontFamily: 'Anton_400Regular',
+        fontFamily: "Anton_400Regular",
     },
     vsContainer: {
         alignItems: "center",
@@ -664,18 +912,18 @@ const styles = StyleSheet.create({
     vsText: {
         color: colors.black,
         fontSize: 24,
-        fontFamily: 'Anton_400Regular',
+        fontFamily: "Anton_400Regular",
     },
     topicInput: {
-         backgroundColor: colors.offwhite,
-         color: colors.black,
-         borderWidth: layout.cardBorderWidth - 1,
-         borderColor: colors.black,
-         borderRadius: layout.borderRadius.md - 4,
-         fontSize: 16,
-         fontFamily: "Anton_400Regular",
-         paddingVertical: 10,
-         paddingHorizontal: spacing.sm,
+        backgroundColor: colors.offwhite,
+        color: colors.black,
+        borderWidth: layout.cardBorderWidth - 1,
+        borderColor: colors.black,
+        borderRadius: layout.borderRadius.md - 4,
+        fontSize: 16,
+        fontFamily: "Anton_400Regular",
+        paddingVertical: 10,
+        paddingHorizontal: spacing.sm,
     },
     topicDisplayContainer: {
         backgroundColor: colors.blue,

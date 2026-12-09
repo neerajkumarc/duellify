@@ -10,13 +10,16 @@
     "web": "expo start --web",
     "export": "expo export -p web",
     "build:web": "expo export -p web && npx workbox-cli generateSW workbox-config.js",
-    "lint": "expo lint"
+    "lint": "expo lint",
+    "worker:dev": "wrangler dev",
+    "worker:deploy": "wrangler deploy",
+    "worker:test": "vitest run --config worker/vitest.config.ts",
+    "d1:migrate:local": "wrangler d1 migrations apply duellify-db --local",
+    "d1:migrate:remote": "wrangler d1 migrations apply duellify-db --remote"
   },
   "dependencies": {
     "@expo-google-fonts/anton": "^0.4.2",
     "@expo/vector-icons": "^15.0.2",
-    "@instantdb/admin": "latest",
-    "@instantdb/react-native": "latest",
     "@react-native-async-storage/async-storage": "^2.2.0",
     "@react-native-community/netinfo": "^11.4.1",
     "@react-navigation/bottom-tabs": "^7.4.0",
@@ -54,10 +57,14 @@
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",
+    "@cloudflare/vitest-pool-workers": "^0.23.0",
+    "@cloudflare/workers-types": "^5.20261202.1",
     "@types/react": "~19.1.0",
     "eslint": "^9.25.0",
     "eslint-config-expo": "~10.0.0",
-    "typescript": "~5.9.2"
+    "typescript": "~5.9.2",
+    "vitest": "^4.1.12",
+    "wrangler": "^4.171.0"
   },
   "private": true,
   "packageManager": "npm@11.6.2"

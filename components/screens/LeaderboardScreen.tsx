@@ -1,25 +1,30 @@
 import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import { colors, layout, spacing } from "../../constants/theme";
+import type { Profile } from "../../lib/api";
 
 interface LeaderboardScreenProps {
   visible: boolean;
-  leaderboardData: any;
-  leaderboardLimit: number;
-  setLeaderboardLimit: (updater: number | ((prev: number) => number)) => void;
+  entries: Profile[];
+  hasMore: boolean;
+  isLoading: boolean;
+  isLoadingMore: boolean;
+  onLoadMore: () => void;
   profileId: string;
-  myProfile: any;
-  setSelectedUser: (user: any) => void;
+  myProfile: Profile | null;
+  setSelectedUser: (user: Profile) => void;
   setShowUserModal: (val: boolean) => void;
-  handleChallengeUser: (targetUser: any) => void;
-  setScreenState: any;
+  handleChallengeUser: (targetUser: Profile) => void;
+  setScreenState: (screen: "onboarding" | "choose" | "duel-options" | "friends-list" | "leaderboard" | "streak") => void;
 }
 
 export function LeaderboardScreen({
   visible,
-  leaderboardData,
-  leaderboardLimit,
-  setLeaderboardLimit,
+  entries,
+  hasMore,
+  isLoading,
+  isLoadingMore,
+  onLoadMore,
   profileId,
   myProfile,
   setSelectedUser,
@@ -60,28 +65,25 @@ export function LeaderboardScreen({
           const { layoutMeasurement, contentOffset, contentSize } = nativeEvent;
           const paddingToBottom = 100;
           const isCloseToBottom = layoutMeasurement.height + contentOffset.y >= contentSize.height - paddingToBottom;
-          if (isCloseToBottom) {
-            const currentCount = leaderboardData?.profiles?.length || 0;
-            if (currentCount >= leaderboardLimit) {
-              setLeaderboardLimit((prev) => prev + 20);
-            }
+          if (isCloseToBottom && hasMore && !isLoadingMore && !isLoading) {
+            onLoadMore();
           }
         }}
       >
         {(() => {
-          const queriedList = leaderboardData?.profiles || [];
-          if (queriedList.length === 0 && !myProfile) {
+          if (isLoading && entries.length === 0) {
             return (
               <View style={[styles.emptyFriendsCard, { marginTop: spacing.xl }]}>
+                <ActivityIndicator size="small" color={colors.yellow} style={{ marginBottom: spacing.sm }} />
                 <Text style={styles.emptyFriendsText}>LOADING LEADERBOARD... ⏳</Text>
               </View>
             );
           }
 
           // Build our list of players
-          const playersList = [...queriedList];
-          const isMeInList = playersList.some((p: any) => p.id === profileId);
-          if (myProfile && !isMeInList) {
+          const playersList = [...entries];
+          const isMeInList = playersList.some((p) => p.id === profileId);
+          if (!hasMore && myProfile && !isMeInList) {
             playersList.push(myProfile);
           }
 
@@ -93,12 +95,9 @@ export function LeaderboardScreen({
             );
           }
 
-          const currentCount = queriedList.length;
-          const hasMore = currentCount >= leaderboardLimit;
-
           return (
             <View style={{ gap: spacing.sm }}>
-              {playersList.map((player: any, index: number) => {
+              {playersList.map((player, index) => {
                 const isMe = player.id === profileId;
                 const rank = index + 1;
 
@@ -204,12 +203,17 @@ export function LeaderboardScreen({
 
               {/* Infinite Scroll Footer */}
               {hasMore ? (
-                <View style={{ paddingVertical: spacing.md, alignItems: "center" }}>
+                <TouchableOpacity
+                  onPress={onLoadMore}
+                  disabled={isLoadingMore}
+                  activeOpacity={0.7}
+                  style={{ paddingVertical: spacing.md, alignItems: "center" }}
+                >
                   <ActivityIndicator size="small" color={colors.yellow} />
                   <Text style={{ fontFamily: "Anton_400Regular", color: colors.white + "60", fontSize: 12, marginTop: spacing.xs }}>
-                    SCROLL FOR MORE 🏆
+                    {isLoadingMore ? "LOADING MORE..." : "SCROLL FOR MORE 🏆"}
                   </Text>
-                </View>
+                </TouchableOpacity>
               ) : (
                 <View style={{ paddingVertical: spacing.md, alignItems: "center" }}>
                   <Text style={{ fontFamily: "Anton_400Regular", color: colors.white + "40", fontSize: 12 }}>

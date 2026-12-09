@@ -1,7 +1,10 @@
-import { View, Text, ScrollView, TextInput, TouchableOpacity, StyleSheet } from "react-native";
+import { View, Text, ScrollView, TextInput, TouchableOpacity, ActivityIndicator, StyleSheet } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, layout, spacing } from "../../constants/theme";
+import type { FriendSummary, FriendshipEntry, Profile } from "../../lib/api";
+
+type FriendScreenUser = Profile | FriendSummary;
 
 interface FriendsListScreenProps {
   visible: boolean;
@@ -9,16 +12,17 @@ interface FriendsListScreenProps {
   searchQuery: string;
   setSearchQuery: (query: string) => void;
   debouncedSearchQuery: string;
-  searchResults: any[];
+  searchResults: Profile[];
+  isSearching?: boolean;
   getFriendship: (userId: string) => { id: string; status: string; type: string } | null;
-  handleFriendAction: (targetUser: any) => void;
-  handleDeclineFriendRequest: (targetUser: any) => void;
-  handleChallengeUser: (targetUser: any) => void;
-  setSelectedUser: (user: any) => void;
+  handleFriendAction: (targetUser: FriendScreenUser) => void;
+  handleDeclineFriendRequest: (targetUser: FriendScreenUser) => void;
+  handleChallengeUser: (targetUser: FriendScreenUser) => void;
+  setSelectedUser: (user: FriendScreenUser) => void;
   setShowUserModal: (val: boolean) => void;
-  setScreenState: any;
-  sentFriendships: any[];
-  receivedFriendships: any[];
+  setScreenState: (screen: "onboarding" | "choose" | "duel-options" | "friends-list" | "leaderboard" | "streak") => void;
+  friends: FriendshipEntry[];
+  incomingRequests: FriendshipEntry[];
 }
 
 export function FriendsListScreen({
@@ -28,6 +32,7 @@ export function FriendsListScreen({
   setSearchQuery,
   debouncedSearchQuery,
   searchResults,
+  isSearching = false,
   getFriendship,
   handleFriendAction,
   handleDeclineFriendRequest,
@@ -35,8 +40,8 @@ export function FriendsListScreen({
   setSelectedUser,
   setShowUserModal,
   setScreenState,
-  sentFriendships,
-  receivedFriendships,
+  friends,
+  incomingRequests,
 }: FriendsListScreenProps) {
   if (!visible) return null;
 
@@ -90,10 +95,28 @@ export function FriendsListScreen({
 
       <ScrollView style={{ flex: 1, backgroundColor: colors.bgBlack }} contentContainerStyle={{ paddingBottom: spacing.xl }}>
         {/* Search Results */}
-        {debouncedSearchQuery.trim().length > 0 && (
+        {debouncedSearchQuery.trim().length === 1 && (
+          <View style={{ marginBottom: spacing.lg }}>
+            <Text style={styles.sectionHeader}>SEARCH RESULTS</Text>
+            <View style={styles.emptyFriendsCard}>
+              <Text style={styles.emptyFriendsText}>KEEP TYPING... 🔍</Text>
+              <Text style={styles.emptyFriendsSubtext}>
+                Enter at least 2 characters to search for players.
+              </Text>
+            </View>
+            <View style={{ height: 2, backgroundColor: colors.white + "20", marginVertical: spacing.lg }} />
+          </View>
+        )}
+
+        {debouncedSearchQuery.trim().length >= 2 && (
           <View style={{ marginBottom: spacing.lg }}>
             <Text style={styles.sectionHeader}>SEARCH RESULTS ({searchResults.length})</Text>
-            {searchResults.length === 0 ? (
+            {isSearching ? (
+              <View style={styles.emptyFriendsCard}>
+                <ActivityIndicator size="small" color={colors.green} style={{ marginBottom: spacing.sm }} />
+                <Text style={styles.emptyFriendsText}>SEARCHING PLAYERS...</Text>
+              </View>
+            ) : searchResults.length === 0 ? (
               <View style={styles.emptyFriendsCard}>
                 <Text style={styles.emptyFriendsText}>NO PLAYERS FOUND 🔍</Text>
                 <Text style={styles.emptyFriendsSubtext}>
@@ -102,7 +125,7 @@ export function FriendsListScreen({
               </View>
             ) : (
               <View style={{ gap: spacing.sm }}>
-                {searchResults.map((user: any) => {
+                {searchResults.map((user) => {
                   const friendState = getFriendship(user.id);
                   return (
                     <View key={user.id} style={[styles.friendCard, { backgroundColor: colors.white }]}>
@@ -181,32 +204,32 @@ export function FriendsListScreen({
 
         {/* Pending Requests */}
         {(() => {
-          const pendingRequests = receivedFriendships.filter((f: any) => f.status === "pending");
+          const pendingRequests = incomingRequests.filter((f) => f.status === "pending");
           if (pendingRequests.length === 0) return null;
           return (
             <View style={{ marginBottom: spacing.lg }}>
               <Text style={styles.sectionHeader}>PENDING REQUESTS ({pendingRequests.length})</Text>
               <View style={{ gap: spacing.sm }}>
-                {pendingRequests.map((req: any) => (
+                {pendingRequests.map((req) => (
                   <View key={req.id} style={[styles.friendCard, { backgroundColor: colors.purple }]}>
-                    <View style={styles.friendAvatar}>
+                    <View style={[styles.friendAvatar, { backgroundColor: colors[req.profile.avatarColor as keyof typeof colors] || colors.green }]}>
                       <Text style={styles.friendAvatarText}>
-                        {req.sender?.name?.charAt(0).toUpperCase() || "?"}
+                        {req.profile.name?.charAt(0).toUpperCase() || "?"}
                       </Text>
                     </View>
                     <View style={{ flex: 1 }}>
-                      <Text style={styles.friendName}>{req.sender?.name || "Player"}</Text>
+                      <Text style={styles.friendName}>{req.profile.name || "Player"}</Text>
                       <Text style={styles.friendStatusText}>Sent you a friend request!</Text>
                     </View>
                     <View style={{ flexDirection: "row", gap: 6 }}>
                       <TouchableOpacity
-                        onPress={() => handleFriendAction(req.sender)}
+                        onPress={() => handleFriendAction(req.profile)}
                         style={styles.friendCardBtnAccept}
                       >
                         <Ionicons name="checkmark" size={18} color={colors.white} />
                       </TouchableOpacity>
                       <TouchableOpacity
-                        onPress={() => handleDeclineFriendRequest(req.sender)}
+                        onPress={() => handleDeclineFriendRequest(req.profile)}
                         style={styles.friendCardBtnDecline}
                       >
                         <Ionicons name="close" size={18} color={colors.white} />
@@ -221,18 +244,14 @@ export function FriendsListScreen({
 
         {/* Friends list */}
         {(() => {
-          const friends: any[] = [];
-          sentFriendships.forEach((f: any) => {
-            if (f.status === "accepted" && f.receiver) friends.push(f.receiver);
-          });
-          receivedFriendships.forEach((f: any) => {
-            if (f.status === "accepted" && f.sender) friends.push(f.sender);
-          });
+          const acceptedFriends = friends
+            .filter((f) => f.status === "accepted")
+            .map((f) => f.profile);
 
           return (
             <View>
-              <Text style={styles.sectionHeader}>ALL FRIENDS ({friends.length})</Text>
-              {friends.length === 0 ? (
+              <Text style={styles.sectionHeader}>ALL FRIENDS ({acceptedFriends.length})</Text>
+              {acceptedFriends.length === 0 ? (
                 <View style={styles.emptyFriendsCard}>
                   <Text style={styles.emptyFriendsText}>NO FRIENDS ADDED YET 👤</Text>
                   <Text style={styles.emptyFriendsSubtext}>
@@ -241,7 +260,7 @@ export function FriendsListScreen({
                 </View>
               ) : (
                 <View style={{ gap: spacing.sm }}>
-                  {friends.map((friend: any) => (
+                  {acceptedFriends.map((friend) => (
                     <TouchableOpacity
                       key={friend.id}
                       onPress={() => {

@@ -1,11 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from "react";
-import { View, Text, StyleSheet, TouchableOpacity, Modal, ScrollView, ActivityIndicator } from "react-native";
+import { View, Text, StyleSheet, Modal, ScrollView, ActivityIndicator } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { db } from "@/lib/db";
-import { generateQuestion, roomIdToSeed } from "@/lib/math";
-import type { MathQuestion } from "@/lib/math";
-import { quizCache } from "@/lib/quizCache";
 import Animated, {
     FadeInUp,
     FadeOut,
@@ -16,302 +12,585 @@ import Animated, {
     withSequence,
 } from "react-native-reanimated";
 import * as Haptics from "expo-haptics";
+import { getStoredSession } from "@/lib/api";
+import {
+    DuelRoomClient,
+    getSharedPresenceClient,
+    MODE_DURATION_MS,
+    type DuelPlayerSnapshot,
+    type DuelServerMessage,
+    type FinalPlayerScore,
+    type GameType,
+    type MatchEndReason,
+    type QuestionPayload,
+    type RematchState,
+    type RoomPhase,
+} from "@/lib/realtime";
 import { colors, layout, spacing } from "../../constants/theme";
 import { CTAButton, AnswerButton } from "../../components/Button";
 
-const DUEL_DURATION = 60; // seconds
-const BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL || "http://localhost:8787";
+const TUG_WIN_THRESHOLD = 5;
 
-type GamePhase = "countdown" | "playing" | "finished";
+function parseGameType(raw?: string): GameType {
+    if (raw === "tug" || raw === "quiz" || raw === "math") {
+        return raw;
+    }
+    return "math";
+}
+
+function matchesOption(a: number | string | null, b: number | string | null): boolean {
+    if (a === null || b === null) return false;
+    return a === b || String(a) === String(b);
+}
+
+interface MatchResultState {
+    winnerId: string | null;
+    tied: boolean;
+    reason: MatchEndReason;
+    finalScores: Record<string, FinalPlayerScore>;
+}
 
 export default function DuelScreen() {
-    const { roomId, name, startedAt, gameType, isHost, questionCount } = useLocalSearchParams<{
+    const {
+        roomId,
+        name: paramName,
+        startedAt: paramStartedAt,
+        endsAt: paramEndsAt,
+        gameType: paramGameType,
+        isHost: paramIsHost,
+        questionCount: paramQuestionCount,
+        quizTopic: paramQuizTopic,
+    } = useLocalSearchParams<{
         roomId: string;
-        name: string;
-        startedAt: string;
+        name?: string;
+        startedAt?: string;
+        endsAt?: string;
         gameType?: string;
         isHost?: string;
         questionCount?: string;
+        quizTopic?: string;
     }>();
     const router = useRouter();
 
-    const room = db.room("duel", roomId!);
+    const normalizedRoomId = (roomId || "").trim().toUpperCase();
+    const initialGameType = parseGameType(paramGameType);
+    const initialStartedAt = paramStartedAt ? Number(paramStartedAt) : null;
+    const initialEndsAt = paramEndsAt
+        ? Number(paramEndsAt)
+        : initialStartedAt
+          ? initialStartedAt + MODE_DURATION_MS[initialGameType]
+          : null;
 
-    // Profiles & Stats Tracking
+    // Session
+    const [authToken, setAuthToken] = useState<string | null>(null);
     const [profileId, setProfileId] = useState<string | null>(null);
-    const [statsRecorded, setStatsRecorded] = useState(false);
-    const statsRecordedRef = useRef(false);
-    const [rematchCount, setRematchCount] = useState(0);
+    const [displayName, setDisplayName] = useState<string>(paramName || "Player");
+    const [isSessionLoading, setIsSessionLoading] = useState(true);
 
-    // Reactive starting time state for rematch compatibility
-    const [startTimeState, setStartTimeState] = useState(Number(startedAt));
+    // Room & Game configuration
+    const [activeGameType, setActiveGameType] = useState<GameType>(initialGameType);
+    const [quizTopic, setQuizTopic] = useState<string>(paramQuizTopic || "General Knowledge");
+    const [totalQuestions, setTotalQuestions] = useState<number>(
+        Number(paramQuestionCount) || (initialGameType === "quiz" ? 15 : 999)
+    );
 
-    // Game state
-    const [phase, setPhase] = useState<GamePhase>("countdown");
-    const [countdownValue, setCountdownValue] = useState(3);
-    const [timeLeft, setTimeLeft] = useState(DUEL_DURATION);
-    const [questionIndex, setQuestionIndex] = useState(0);
-    const [score, setScore] = useState(0);
-    const [questionsAnswered, setQuestionsAnswered] = useState(0);
-    const [pullCount, setPullCount] = useState(0);
-    const [streak, setStreak] = useState(0);
-    const [feedbackColor, setFeedbackColor] = useState<"correct" | "wrong" | null>(null);
+    // Timing & Phase
+    const [startTimeState, setStartTimeState] = useState<number | null>(initialStartedAt);
+    const [endsAtState, setEndsAtState] = useState<number | null>(initialEndsAt);
+    const [phase, setPhase] = useState<RoomPhase>(() => {
+        if (initialStartedAt && initialStartedAt <= Date.now()) {
+            return "playing";
+        }
+        return "countdown";
+    });
+    const [countdownValue, setCountdownValue] = useState<number>(3);
+    const [timeLeft, setTimeLeft] = useState<number>(
+        Math.round(MODE_DURATION_MS[initialGameType] / 1000)
+    );
+
+    // Local Player State
+    const [questionIndex, setQuestionIndex] = useState<number>(0);
+    const [score, setScore] = useState<number>(0);
+    const [questionsAnswered, setQuestionsAnswered] = useState<number>(0);
+    const [pullCount, setPullCount] = useState<number>(0);
     const [selectedOption, setSelectedOption] = useState<number | string | null>(null);
     const [correctOption, setCorrectOption] = useState<number | string | null>(null);
+    const [currentQuestion, setCurrentQuestion] = useState<QuestionPayload | null>(null);
 
-    // For AI Quiz Mode
-    const [questionsList, setQuestionsList] = useState<any[]>(() =>
-        gameType === "quiz" ? quizCache.getQuestions() : []
-    );
-    const [quizTopic, setQuizTopic] = useState(() =>
-        gameType === "quiz" ? quizCache.getTopic() : ""
-    );
-    const totalQuestions = gameType === "quiz" ? (Number(questionCount) || (questionsList.length > 0 ? questionsList.length : 15)) : 999;
-    const [isFetchingMore, setIsFetchingMore] = useState(false);
-    const [isGeneratingRematch, setIsGeneratingRematch] = useState(false);
-    const [playingStartTime, setPlayingStartTime] = useState<number | null>(null);
-
-    // Track when playing phase starts
-    useEffect(() => {
-        if (phase === "playing") {
-            setPlayingStartTime(Date.now());
-        } else {
-            setPlayingStartTime(null);
-        }
-    }, [phase]);
-
-
-
-    const [currentQuestion, setCurrentQuestion] = useState<any>(() => {
-        if (gameType === "quiz") {
-            const cached = quizCache.getQuestions();
-            return cached[0] || { expression: "Loading...", options: ["", "", "", ""], answer: "" };
-        }
-        return generateQuestion(0, roomIdToSeed(roomId!));
-    });
-
-    // 1. Initial Profile Load
-    useEffect(() => {
-        const loadProfileId = async () => {
-            const pId = await AsyncStorage.getItem("profileId");
-            if (pId) {
-                setProfileId(pId);
-                // Update player status to in-game
-                db.transact([
-                    db.tx.profiles[pId].update({
-                        status: "in-game",
-                        lastActiveAt: Date.now()
-                    })
-                ]);
-            }
-        };
-        loadProfileId();
-    }, []);
-
-    // Query our profile to read current wins/losses for stats recording
-    const { data: myProfileData } = db.useQuery(
-        profileId ? { profiles: { $: { where: { id: profileId } } } } : null
-    );
-    const myProfile = myProfileData?.profiles?.[0];
-
-    // Reset player status to idle on leave
-    useEffect(() => {
-        return () => {
-            if (profileId) {
-                db.transact([
-                    db.tx.profiles[profileId].update({
-                        status: "idle",
-                        lastActiveAt: Date.now()
-                    })
-                ]);
-            }
-        };
-    }, [profileId]);
-
-    // Presence
-    const { user: myPresence, peers, publishPresence } = db.rooms.usePresence(room, {
-        initialPresence: {
-            name: name || "Player",
-            score: 0,
-            isReady: true,
-            currentAnswer: null,
-            questionsAnswered: 0,
-            rematchRequested: false,
-            pullCount: 0,
-        },
-    });
-
-    const peerEntries = Object.entries(peers);
-    const opponent = peerEntries[0]?.[1];
-
-    // Calculate dynamic question consumption speed and buffer
-    const elapsedSeconds = playingStartTime ? (Date.now() - playingStartTime) / 1000 : 0;
-    const mySpeed = questionsAnswered > 0 ? elapsedSeconds / questionsAnswered : 3.0;
-    const opponentSpeed = (opponent?.questionsAnswered && opponent.questionsAnswered > 0) 
-        ? elapsedSeconds / opponent.questionsAnswered 
-        : 3.0;
-    const fastestSpeed = Math.min(mySpeed, opponentSpeed);
-    // Cap buffer between 8 (min) and 25 (max). Buffer is based on 15s to cover the backend API 10s delay.
-    const dynamicBuffer = Math.max(8, Math.min(25, Math.ceil(15 / Math.max(0.5, fastestSpeed))));
-
+    // Opponent & Rematch State
+    const [opponent, setOpponent] = useState<DuelPlayerSnapshot | null>(null);
     const [lastOpponentName, setLastOpponentName] = useState<string | null>(null);
     const [lastOpponentScore, setLastOpponentScore] = useState<number | null>(null);
     const [lastOpponentPullCount, setLastOpponentPullCount] = useState<number | null>(null);
+    const [myRematchState, setMyRematchState] = useState<RematchState>("none");
+    const [oppRematchState, setOppRematchState] = useState<RematchState>("none");
+    const [isGeneratingRematch, setIsGeneratingRematch] = useState<boolean>(false);
+    const [matchResult, setMatchResult] = useState<MatchResultState | null>(null);
+    const [roomError, setRoomError] = useState<string | null>(null);
 
-    // Sync last known opponent details
-    useEffect(() => {
-        if (opponent) {
-            if (opponent.name) {
-                setLastOpponentName(opponent.name);
-            }
-            if (typeof opponent.score === "number") {
-                setLastOpponentScore(opponent.score);
-            }
-            if (typeof opponent.pullCount === "number") {
-                setLastOpponentPullCount(opponent.pullCount);
-            }
-        }
-    }, [opponent]);
+    // Refs for WebSocket handlers & timers
+    const clientRef = useRef<DuelRoomClient | null>(null);
+    const profileIdRef = useRef<string | null>(null);
+    const phaseRef = useRef<RoomPhase>(phase);
+    const activeGameTypeRef = useRef<GameType>(activeGameType);
+    const revealTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const pendingQuestionRef = useRef<QuestionPayload | null>(null);
 
-    const opponentPullCount = opponent?.pullCount ?? lastOpponentPullCount ?? 0;
-    const netRopePosition = pullCount - opponentPullCount;
-    const TUG_WIN_THRESHOLD = 5;
-
-    // Publish start game trigger for rematch
-    const publishStartGame = db.rooms.usePublishTopic(room, "startGame");
-
-    // Helper to reset and start a new game (rematch)
-    const handleStartNewGame = useCallback((data: { startedAt: number; rematchCount?: number; gameType?: string; quizTopic?: string; questions?: any[] }) => {
-        // Reset rematch requested presence
-        publishPresence({ rematchRequested: false, score: 0, questionsAnswered: 0, pullCount: 0 });
-
-        // Increment rematch count
-        const newRematchCount = data.rematchCount || 1;
-        setRematchCount(newRematchCount);
-
-        // Reset game variables
-        setCountdownValue(3);
-        setTimeLeft(DUEL_DURATION);
-        setQuestionIndex(0);
-        setScore(0);
-        setQuestionsAnswered(0);
-        setPullCount(0);
-        setStreak(0);
-        setFeedbackColor(null);
-        setSelectedOption(null);
-        setCorrectOption(null);
-        setStatsRecorded(false);
-        statsRecordedRef.current = false;
-
-        // Update starting time state
-        setStartTimeState(data.startedAt);
-
-        // Generate new first question
-        const activeGameType = data.gameType || gameType;
-        if (activeGameType === "quiz") {
-            const qs = data.questions || quizCache.getQuestions();
-            setQuestionsList(qs);
-            if (data.quizTopic) {
-                setQuizTopic(data.quizTopic);
-            }
-            setCurrentQuestion(qs[0] || { expression: "Loading...", options: ["", "", "", ""], answer: "" });
-        } else {
-            const newSeed = roomIdToSeed(roomId! + "_" + newRematchCount);
-            setCurrentQuestion(generateQuestion(0, newSeed));
-        }
-
-        // Start countdown
-        setPhase("countdown");
-    }, [roomId, publishPresence, gameType]);
-
-    // 2. Listen to Rematch / Game Restarts
-    db.rooms.useTopicEffect(room, "startGame", (data) => {
-        if (data.gameType === "quiz" && data.questions) {
-            quizCache.setQuestions(data.questions);
-            if (data.quizTopic) {
-                quizCache.setTopic(data.quizTopic);
-            }
-        }
-        handleStartNewGame(data);
-    });
-
-    const publishMoreQuestions = db.rooms.usePublishTopic(room, "moreQuestions");
-
-    // Listen to background fetched questions
-    db.rooms.useTopicEffect(room, "moreQuestions", (data) => {
-        if (data && Array.isArray(data.questions)) {
-            setQuestionsList((prev) => [...prev, ...data.questions]);
-        }
-    });
-
-    // Quiz match completion monitor (Finite set of questions)
-    useEffect(() => {
-        if (gameType === "quiz" && phase === "playing") {
-            const myFinished = questionsAnswered >= totalQuestions;
-            const oppFinished = !opponent || (typeof opponent.questionsAnswered === "number" && opponent.questionsAnswered >= totalQuestions);
-
-            if (myFinished && oppFinished) {
-                setPhase("finished");
-            }
-        }
-    }, [gameType, phase, questionsAnswered, opponent?.questionsAnswered, totalQuestions, opponent]);
+    profileIdRef.current = profileId;
+    phaseRef.current = phase;
+    activeGameTypeRef.current = activeGameType;
 
     // Animations
     const questionScale = useSharedValue(1);
     const scorePopScale = useSharedValue(1);
+    const ropePositionShared = useSharedValue(0);
 
-    // Countdown Timer Effect
+    // 1. Load stored session
     useEffect(() => {
-        const now = Date.now();
-        const diff = startTimeState - now;
+        let cancelled = false;
 
-        if (diff <= 0) {
-            setPhase("playing");
-            return;
-        }
+        const loadSession = async () => {
+            try {
+                const session = await getStoredSession();
+                if (cancelled) return;
 
-        const interval = setInterval(() => {
-            const remaining = Math.ceil((startTimeState - Date.now()) / 1000);
+                if (session.authToken && session.profileId && normalizedRoomId) {
+                    setAuthToken(session.authToken);
+                    setProfileId(session.profileId);
+                    profileIdRef.current = session.profileId;
+                    if (!paramName && session.userName) {
+                        setDisplayName(session.userName);
+                    }
+                } else {
+                    router.replace({
+                        pathname: "/",
+                        params: { redirectRoomId: normalizedRoomId || roomId, gameType: paramGameType },
+                    });
+                }
+            } catch {
+                if (!cancelled) {
+                    router.replace({
+                        pathname: "/",
+                        params: { redirectRoomId: normalizedRoomId || roomId, gameType: paramGameType },
+                    });
+                }
+            } finally {
+                if (!cancelled) {
+                    setIsSessionLoading(false);
+                }
+            }
+        };
+
+        loadSession();
+
+        return () => {
+            cancelled = true;
+        };
+    }, [normalizedRoomId, roomId, paramGameType, paramName, router]);
+
+    // 2. Connect PresenceClient ("in-game") and DuelRoomClient
+    useEffect(() => {
+        if (!authToken || !profileId || !normalizedRoomId) return;
+
+        const presence = getSharedPresenceClient();
+        void presence.connect(authToken);
+        presence.setStatus("in-game");
+
+        const client = new DuelRoomClient(normalizedRoomId);
+        clientRef.current = client;
+
+        const clearRevealState = () => {
+            if (revealTimeoutRef.current !== null) {
+                clearTimeout(revealTimeoutRef.current);
+                revealTimeoutRef.current = null;
+            }
+            pendingQuestionRef.current = null;
+        };
+
+        const applyQuestion = (q: QuestionPayload) => {
+            setCurrentQuestion(q);
+            setQuestionIndex(q.index);
+            setSelectedOption(null);
+            setCorrectOption(null);
+            // No per-question scale pop: firing it on every question read as shake.
+            questionScale.value = 1;
+        };
+
+        const unsubscribe = client.subscribe((msg: DuelServerMessage) => {
+            const myId = profileIdRef.current;
+
+            switch (msg.type) {
+                case "room_state": {
+                    setActiveGameType(msg.gameType);
+                    activeGameTypeRef.current = msg.gameType;
+                    setQuizTopic(msg.quizTopic || "General Knowledge");
+                    setTotalQuestions(
+                        msg.gameType === "quiz" ? msg.questionCount || 15 : 999
+                    );
+                    setIsGeneratingRematch(msg.isGenerating);
+
+                    if (msg.startedAt !== null) {
+                        setStartTimeState(msg.startedAt);
+                    }
+                    if (msg.endsAt !== null) {
+                        setEndsAtState(msg.endsAt);
+                        setTimeLeft(client.getRemainingSeconds(msg.endsAt));
+                    }
+
+                    const me = msg.players.find((p) => p.profileId === myId);
+                    const opp = msg.players.find((p) => p.profileId !== myId) ?? null;
+
+                    if (me) {
+                        setDisplayName(me.name);
+                        setScore(me.score);
+                        setPullCount(me.pullCount);
+                        setQuestionsAnswered(me.questionsAnswered);
+                        setQuestionIndex(me.questionIndex);
+                        setMyRematchState(me.rematchState);
+                    }
+
+                    setOpponent(opp);
+                    if (opp) {
+                        setLastOpponentName(opp.name);
+                        setLastOpponentScore(opp.score);
+                        setLastOpponentPullCount(opp.pullCount);
+                        setOppRematchState(opp.rematchState);
+                    } else {
+                        setOppRematchState("none");
+                    }
+
+                    if (msg.currentQuestion) {
+                        if (revealTimeoutRef.current !== null) {
+                            pendingQuestionRef.current = msg.currentQuestion;
+                        } else {
+                            applyQuestion(msg.currentQuestion);
+                        }
+                    }
+
+                    if (msg.phase === "finished") {
+                        clearRevealState();
+                        setMatchResult({
+                            winnerId: msg.winnerId ?? null,
+                            tied: Boolean(msg.tied),
+                            reason: msg.reason ?? "timeout",
+                            finalScores: msg.finalScores ?? {},
+                        });
+                        setPhase("finished");
+                    } else if (msg.phase === "countdown") {
+                        if (msg.startedAt !== null) {
+                            const rem = client.getRemainingSeconds(msg.startedAt);
+                            setCountdownValue(Math.max(1, rem));
+                        }
+                        setPhase("countdown");
+                    } else if (msg.phase === "playing") {
+                        setPhase("playing");
+                    }
+                    break;
+                }
+
+                case "player_presence": {
+                    const me = msg.players.find((p) => p.profileId === myId);
+                    const opp = msg.players.find((p) => p.profileId !== myId) ?? null;
+
+                    if (me) {
+                        setMyRematchState(me.rematchState);
+                    }
+                    setOpponent(opp);
+                    if (opp) {
+                        setLastOpponentName(opp.name);
+                        setLastOpponentScore(opp.score);
+                        setLastOpponentPullCount(opp.pullCount);
+                        setOppRematchState(opp.rematchState);
+                    }
+                    break;
+                }
+
+                case "generating_quiz": {
+                    setIsGeneratingRematch(msg.isGenerating);
+                    if (msg.topic) {
+                        setQuizTopic(msg.topic);
+                    }
+                    break;
+                }
+
+                case "game_starting": {
+                    clearRevealState();
+                    setIsGeneratingRematch(false);
+                    setActiveGameType(msg.gameType);
+                    activeGameTypeRef.current = msg.gameType;
+                    setQuizTopic(msg.quizTopic || "General Knowledge");
+                    setTotalQuestions(
+                        msg.gameType === "quiz" ? msg.questionCount || 15 : 999
+                    );
+
+                    setStartTimeState(msg.startedAt);
+                    setEndsAtState(msg.endsAt);
+                    setCountdownValue(Math.max(1, client.getRemainingSeconds(msg.startedAt)));
+                    setTimeLeft(Math.max(1, Math.ceil((msg.endsAt - msg.startedAt) / 1000)));
+
+                    setQuestionIndex(0);
+                    setScore(0);
+                    setQuestionsAnswered(0);
+                    setPullCount(0);
+                    setSelectedOption(null);
+                    setCorrectOption(null);
+                    setCurrentQuestion(null);
+                    setMatchResult(null);
+                    setMyRematchState("none");
+                    setOppRematchState("none");
+                    setLastOpponentScore(0);
+                    setLastOpponentPullCount(0);
+                    setOpponent((prev) =>
+                        prev
+                            ? {
+                                  ...prev,
+                                  score: 0,
+                                  streak: 0,
+                                  pullCount: 0,
+                                  questionsAnswered: 0,
+                                  questionIndex: 0,
+                                  rematchState: "none",
+                              }
+                            : null
+                    );
+                    setPhase("countdown");
+                    break;
+                }
+
+                case "question": {
+                    if (phaseRef.current === "countdown") {
+                        setPhase("playing");
+                    }
+                    if (revealTimeoutRef.current !== null) {
+                        pendingQuestionRef.current = msg.question;
+                    } else {
+                        applyQuestion(msg.question);
+                    }
+                    break;
+                }
+
+                case "answer_result": {
+                    setCorrectOption(msg.correctAnswer);
+                    setScore(msg.score);
+                    setPullCount(msg.pullCount);
+                    setQuestionsAnswered(msg.questionsAnswered);
+
+                    if (msg.correct) {
+                        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                        scorePopScale.value = withSequence(
+                            withTiming(1.2, { duration: 150 }),
+                            withTiming(1, { duration: 150 })
+                        );
+                    } else {
+                        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+                    }
+
+                    if (revealTimeoutRef.current !== null) {
+                        clearTimeout(revealTimeoutRef.current);
+                    }
+
+                    revealTimeoutRef.current = setTimeout(() => {
+                        revealTimeoutRef.current = null;
+                        setSelectedOption(null);
+                        setCorrectOption(null);
+
+                        if (pendingQuestionRef.current) {
+                            const nextQ = pendingQuestionRef.current;
+                            pendingQuestionRef.current = null;
+                            applyQuestion(nextQ);
+                        } else {
+                            setCurrentQuestion(null);
+                        }
+                    }, 250);
+                    break;
+                }
+
+                case "score_update": {
+                    for (const p of msg.players) {
+                        if (p.profileId === myId) {
+                            setScore(p.score);
+                            setPullCount(p.pullCount);
+                            setQuestionsAnswered(p.questionsAnswered);
+                        } else {
+                            setLastOpponentScore(p.score);
+                            setLastOpponentPullCount(p.pullCount);
+                            setOpponent((prev) =>
+                                prev
+                                    ? {
+                                          ...prev,
+                                          score: p.score,
+                                          streak: p.streak,
+                                          pullCount: p.pullCount,
+                                          questionsAnswered: p.questionsAnswered,
+                                      }
+                                    : prev
+                            );
+                        }
+                    }
+                    break;
+                }
+
+                case "match_end": {
+                    clearRevealState();
+                    setMatchResult({
+                        winnerId: msg.winnerId,
+                        tied: msg.tied,
+                        reason: msg.reason,
+                        finalScores: msg.finalScores,
+                    });
+
+                    if (myId && msg.finalScores[myId]) {
+                        const myFinal = msg.finalScores[myId];
+                        setScore(myFinal.score);
+                        setPullCount(myFinal.pullCount);
+                        setQuestionsAnswered(myFinal.questionsAnswered);
+                        if (myFinal.streakUpdated) {
+                            AsyncStorage.setItem("triggerStreakCelebration", "true").catch((err) => {
+                                console.error("Failed to set streak celebration flag", err);
+                            });
+                        }
+                    }
+
+                    const oppFinal = Object.values(msg.finalScores).find(
+                        (p) => p.profileId !== myId
+                    );
+                    if (oppFinal) {
+                        setLastOpponentName(oppFinal.name);
+                        setLastOpponentScore(oppFinal.score);
+                        setLastOpponentPullCount(oppFinal.pullCount);
+                    }
+
+                    if (activeGameTypeRef.current === "tug") {
+                        if (!msg.tied && msg.winnerId === myId) {
+                            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                        } else if (!msg.tied) {
+                            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+                        }
+                    }
+
+                    setPhase("finished");
+                    break;
+                }
+
+                case "rematch_state": {
+                    for (const p of msg.players) {
+                        if (p.profileId === myId) {
+                            setMyRematchState(p.rematchState);
+                        } else {
+                            setOppRematchState(p.rematchState);
+                            setOpponent((prev) =>
+                                prev ? { ...prev, rematchState: p.rematchState } : prev
+                            );
+                        }
+                    }
+                    break;
+                }
+
+                case "error": {
+                    setIsGeneratingRematch(false);
+                    if (
+                        msg.code === "RATE_LIMITED" ||
+                        msg.code === "STALE_QUESTION" ||
+                        msg.code === "INVALID_QUESTION_INDEX"
+                    ) {
+                        setSelectedOption(null);
+                        setCorrectOption(null);
+                    } else if (
+                        msg.code === "TIME_EXPIRED" ||
+                        msg.code === "QUIZ_ALREADY_FINISHED"
+                    ) {
+                        setSelectedOption(null);
+                        setCorrectOption(null);
+                    } else if (msg.code === "UNAUTHORIZED") {
+                        router.replace("/");
+                    } else if (msg.code === "ROOM_FULL") {
+                        setRoomError(msg.message || "This room is already full.");
+                    } else {
+                        alert(msg.message || "An error occurred in the duel room.");
+                    }
+                    break;
+                }
+            }
+        });
+
+        void client.connect(authToken);
+        client.join({
+            gameType: initialGameType,
+            quizTopic: initialGameType === "quiz" ? paramQuizTopic : undefined,
+            questionCount:
+                initialGameType === "quiz" && paramQuestionCount
+                    ? Number(paramQuestionCount)
+                    : undefined,
+        });
+
+        return () => {
+            clearRevealState();
+            unsubscribe();
+            client.disconnect();
+            if (clientRef.current === client) {
+                clientRef.current = null;
+            }
+            presence.setStatus("idle");
+        };
+    }, [
+        authToken,
+        profileId,
+        normalizedRoomId,
+        initialGameType,
+        paramQuizTopic,
+        paramQuestionCount,
+        paramIsHost,
+        questionScale,
+        scorePopScale,
+        router,
+    ]);
+
+    // 3. Countdown Timer Effect (clock-skew compensated via client.getRemainingSeconds)
+    useEffect(() => {
+        if (phase !== "countdown" || !startTimeState) return;
+
+        const updateCountdown = () => {
+            const remaining = clientRef.current
+                ? clientRef.current.getRemainingSeconds(startTimeState)
+                : Math.max(0, Math.ceil((startTimeState - Date.now()) / 1000));
+
             if (remaining <= 0) {
                 setPhase("playing");
-                clearInterval(interval);
             } else {
                 setCountdownValue(remaining);
             }
-        }, 100);
+        };
 
-        return () => clearInterval(interval);
-    }, [startTimeState]);
-
-    // Game Timer Effect
-    useEffect(() => {
-        if (phase !== "playing") return;
-
-        const gameEndTime = startTimeState + DUEL_DURATION * 1000;
-
-        const interval = setInterval(() => {
-            const remaining = Math.max(
-                0,
-                Math.ceil((gameEndTime - Date.now()) / 1000)
-            );
-            setTimeLeft(remaining);
-            if (remaining <= 0) {
-                setPhase("finished");
-                clearInterval(interval);
-            }
-        }, 100);
-
+        updateCountdown();
+        const interval = setInterval(updateCountdown, 100);
         return () => clearInterval(interval);
     }, [phase, startTimeState]);
 
-    // Shared value for visual rope position
-    const ropePositionShared = useSharedValue(0);
+    // 4. Match Timer Effect (clock-skew compensated via client.getRemainingSeconds)
+    useEffect(() => {
+        if (phase !== "playing" || !endsAtState) return;
+
+        const updateTimer = () => {
+            const remaining = clientRef.current
+                ? clientRef.current.getRemainingSeconds(endsAtState)
+                : Math.max(0, Math.ceil((endsAtState - Date.now()) / 1000));
+            setTimeLeft(remaining);
+        };
+
+        updateTimer();
+        const interval = setInterval(updateTimer, 100);
+        return () => clearInterval(interval);
+    }, [phase, endsAtState]);
+
+    // Tug of War net rope position from local player's perspective
+    const opponentPullCount = opponent?.pullCount ?? lastOpponentPullCount ?? 0;
+    const netRopePosition = pullCount - opponentPullCount;
 
     useEffect(() => {
-        if (gameType === "tug") {
+        if (activeGameType === "tug") {
             ropePositionShared.value = withTiming(netRopePosition, { duration: 400 });
         }
-    }, [netRopePosition, gameType]);
+    }, [netRopePosition, activeGameType, ropePositionShared]);
 
     const animatedRopeStyle = useAnimatedStyle(() => {
         const leftOffset = 50 - (ropePositionShared.value / 5) * 35;
@@ -320,241 +599,25 @@ export default function DuelScreen() {
         };
     });
 
-    // Tug of War win condition monitor
-    useEffect(() => {
-        if (gameType === "tug" && phase === "playing") {
-            if (netRopePosition >= TUG_WIN_THRESHOLD) {
-                setPhase("finished");
-                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-            } else if (netRopePosition <= -TUG_WIN_THRESHOLD) {
-                setPhase("finished");
-                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-            }
-        }
-    }, [netRopePosition, phase, gameType]);
-
-    // Sync score and questions answered to presence
-    useEffect(() => {
-        if (phase === "playing" || phase === "finished") {
-            publishPresence({ score, questionsAnswered, pullCount });
-        }
-    }, [score, questionsAnswered, pullCount, phase]);
-
-    // 3. Stats Recording on Match Completion
-    useEffect(() => {
-        if (phase === "finished" && profileId && !statsRecorded && !statsRecordedRef.current && myProfile) {
-            setStatsRecorded(true);
-            statsRecordedRef.current = true;
-
-            let won = false;
-            let tied = false;
-
-            if (gameType === "tug") {
-                won = netRopePosition >= TUG_WIN_THRESHOLD;
-                tied = false;
-            } else {
-                const opponentScore = opponent?.score ?? 0;
-                won = score > opponentScore;
-                tied = score === opponentScore;
-            }
-
-            const updates: any = {};
-
-            if (!tied) {
-                if (won) {
-                    updates.wins = (myProfile.wins || 0) + 1;
-                } else {
-                    updates.losses = (myProfile.losses || 0) + 1;
-                }
-            }
-
-            // --- STREAK UPDATE LOGIC ---
-            const getLocalDateString = () => {
-                const d = new Date();
-                const year = d.getFullYear();
-                const month = String(d.getMonth() + 1).padStart(2, "0");
-                const day = String(d.getDate()).padStart(2, "0");
-                return `${year}-${month}-${day}`;
-            };
-
-            const getYesterdayDateString = () => {
-                const d = new Date();
-                d.setDate(d.getDate() - 1);
-                const year = d.getFullYear();
-                const month = String(d.getMonth() + 1).padStart(2, "0");
-                const day = String(d.getDate()).padStart(2, "0");
-                return `${year}-${month}-${day}`;
-            };
-
-            const todayStr = getLocalDateString();
-            const yesterdayStr = getYesterdayDateString();
-
-            const oldStreakDaysStr = myProfile.streakDays || "";
-            const oldStreakDaysList = oldStreakDaysStr ? oldStreakDaysStr.split(",") : [];
-
-            if (!oldStreakDaysList.includes(todayStr)) {
-                let newStreakCount = 1;
-                if (oldStreakDaysList.includes(yesterdayStr)) {
-                    newStreakCount = (myProfile.streakCount || 0) + 1;
-                }
-                const updatedStreakDaysList = [todayStr, ...oldStreakDaysList]
-                    .filter((v, i, self) => self.indexOf(v) === i)
-                    .slice(0, 100);
-
-                updates.streakCount = newStreakCount;
-                updates.lastGamePlayedAt = Date.now();
-                updates.streakDays = updatedStreakDaysList.join(",");
-
-                // Flag the celebration trigger in AsyncStorage
-                AsyncStorage.setItem("triggerStreakCelebration", "true").catch((err) => {
-                    console.error("Failed to set streak celebration flag", err);
-                });
-            }
-
-            // Transact all changes at once
-            db.transact([
-                db.tx.profiles[profileId].update(updates),
-            ]);
-        }
-    }, [phase, profileId, statsRecorded, myProfile, score, opponent?.score, gameType, netRopePosition]);
-
     const handleAnswer = useCallback(
         (selectedAnswer: number | string) => {
             if (phase !== "playing") return;
-            if (selectedOption !== null) return; // Prevent multiple clicks
+            if (timeLeft <= 0) return;
+            if (selectedOption !== null) return;
+            if (!currentQuestion || !clientRef.current) return;
 
-            const currentSeed = roomIdToSeed(roomId! + (rematchCount > 0 ? "_" + rematchCount : ""));
-            const isCorrect = selectedAnswer === currentQuestion.answer;
             setSelectedOption(selectedAnswer);
-            setCorrectOption(currentQuestion.answer);
-
-            if (isCorrect) {
-                const streakBonus = streak >= 5 ? 3 : streak >= 3 ? 2 : 1;
-                const points = 10 * streakBonus;
-                setScore((s) => s + points);
-                setStreak((s) => s + 1);
-                setFeedbackColor("correct");
-                if (gameType === "tug") {
-                    setPullCount((p) => p + 1);
-                }
-
-                // Haptic
-                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-
-                // Score pop animation
-                scorePopScale.value = withSequence(
-                    withTiming(1.2, { duration: 150 }),
-                    withTiming(1, { duration: 150 })
-                );
-            } else {
-                // Wrong answer: deduct 3 points (min 0) and reset streak
-                setScore((s) => Math.max(0, s - 3));
-                setStreak(0);
-                setFeedbackColor("wrong");
-                if (gameType === "tug") {
-                    setPullCount((p) => Math.max(-15, p - 1));
-                }
-
-                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-            }
-
-            setQuestionsAnswered((q) => q + 1);
-
-            // Delay before next question to show correct/incorrect state
-            setTimeout(() => {
-                setFeedbackColor(null);
-                setSelectedOption(null);
-                setCorrectOption(null);
-
-                // Next question
-                const nextIndex = questionIndex + 1;
-                setQuestionIndex(nextIndex);
-                if (gameType === "quiz") {
-                    if (nextIndex < questionsList.length) {
-                        setCurrentQuestion(questionsList[nextIndex]);
-                    } else {
-                        setCurrentQuestion({
-                            expression: "Generating next question...",
-                            options: ["Loading...", "Loading...", "Loading...", "Loading..."],
-                            answer: "Loading..."
-                        });
-                    }
-                } else {
-                    setCurrentQuestion(generateQuestion(nextIndex, currentSeed));
-                }
-
-                // Question entrance animation
-                questionScale.value = withSequence(
-                    withTiming(0.9, { duration: 50 }),
-                    withTiming(1, { duration: 150 })
-                );
-            }, 600); // 600ms delay for better animation feel
+            clientRef.current.submitAnswer(currentQuestion.index, selectedAnswer);
         },
-        [phase, currentQuestion, questionIndex, roomId, streak, selectedOption, rematchCount, gameType, questionsList]
+        [phase, timeLeft, selectedOption, currentQuestion]
     );
 
-    // Rematch trigger Action
-    const handleRequestRematch = async () => {
-        publishPresence({ rematchRequested: true });
-
-        // If opponent has already requested, trigger the restart!
-        if (opponent && opponent.rematchRequested === true) {
-            const newStartTime = Date.now() + 3000;
-            const nextRematch = rematchCount + 1;
-
-            if (gameType === "quiz") {
-                try {
-                    setIsGeneratingRematch(true);
-                    publishPresence({ isGeneratingRematch: true });
-
-                    const response = await fetch(`${BACKEND_URL}/api/v1/quiz/generate`, {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ topic: quizTopic, count: totalQuestions }),
-                    });
-
-                    if (!response.ok) {
-                        throw new Error("Failed to generate rematch questions");
-                    }
-
-                    const result = await response.json();
-                    if (result.ok && Array.isArray(result.questions)) {
-                        quizCache.setQuestions(result.questions);
-                        
-                        const eventData = {
-                            startedAt: Date.now() + 3000,
-                            rematchCount: nextRematch,
-                            gameType: "quiz",
-                            quizTopic: quizTopic,
-                            questions: result.questions,
-                            questionCount: totalQuestions,
-                        };
-
-                        publishPresence({ isGeneratingRematch: false, rematchRequested: false });
-                        publishStartGame(eventData);
-                        handleStartNewGame(eventData);
-                    } else {
-                        throw new Error("Invalid response format");
-                    }
-                } catch (error) {
-                    console.error("Error generating rematch questions:", error);
-                    alert("Could not generate rematch questions. Please try again.");
-                    setIsGeneratingRematch(false);
-                    publishPresence({ isGeneratingRematch: false });
-                }
-            } else {
-                const eventData = {
-                    startedAt: newStartTime,
-                    rematchCount: nextRematch,
-                };
-                publishStartGame(eventData);
-                handleStartNewGame(eventData);
-            }
-        }
+    const handleRequestRematch = () => {
+        clientRef.current?.requestRematch();
     };
 
     const handleDeclineRematch = () => {
-        publishPresence({ rematchRequested: "declined" });
+        clientRef.current?.declineRematch();
     };
 
     const scoreStyle = useAnimatedStyle(() => ({
@@ -565,23 +628,68 @@ export default function DuelScreen() {
         transform: [{ scale: questionScale.value }],
     }));
 
-    // Safely fallback to FadeInUp if ZoomIn is not defined at runtime (e.g. on web)
-    const zoomInEntering300 = (typeof ZoomIn !== "undefined" && ZoomIn)
-        ? ZoomIn.duration(300)
-        : FadeInUp.duration(300);
+    const zoomInEntering300 =
+        typeof ZoomIn !== "undefined" && ZoomIn ? ZoomIn.duration(300) : FadeInUp.duration(300);
 
-    const isOpponentGeneratingRematch = opponent?.isGeneratingRematch === true;
-    const generatingRematch = isGeneratingRematch || isOpponentGeneratingRematch;
+    if (isSessionLoading) {
+        return <View style={{ flex: 1, backgroundColor: colors.bgBlack }} />;
+    }
 
-    if (generatingRematch) {
+    if (roomError) {
         return (
-            <View style={{ flex: 1, backgroundColor: colors.bgBlack, justifyContent: "center", alignItems: "center", padding: spacing.xl }}>
+            <View
+                style={{
+                    flex: 1,
+                    backgroundColor: colors.bgBlack,
+                    justifyContent: "center",
+                    alignItems: "center",
+                    padding: spacing.xl,
+                    gap: spacing.lg,
+                }}
+            >
+                <View style={[styles.declinedStateContainer, { width: "100%", maxWidth: 340, paddingHorizontal: spacing.md }]}>
+                    <Text style={[styles.declinedStateText, { textAlign: "center" }]}>{roomError}</Text>
+                </View>
+                <View style={{ width: "100%", maxWidth: 340 }}>
+                    <CTAButton label="QUIT TO LOBBY" color="white" onPress={() => router.replace("/")} />
+                </View>
+            </View>
+        );
+    }
+
+    if (isGeneratingRematch) {
+        return (
+            <View
+                style={{
+                    flex: 1,
+                    backgroundColor: colors.bgBlack,
+                    justifyContent: "center",
+                    alignItems: "center",
+                    padding: spacing.xl,
+                }}
+            >
                 <ActivityIndicator size="large" color={colors.blue} />
-                <Text style={{ fontFamily: 'Anton_400Regular', color: colors.blue, fontSize: 28, marginTop: 24, textAlign: 'center' }}>
+                <Text
+                    style={{
+                        fontFamily: "Anton_400Regular",
+                        color: colors.blue,
+                        fontSize: 28,
+                        marginTop: 24,
+                        textAlign: "center",
+                    }}
+                >
                     GENERATING REMATCH... 🧠
                 </Text>
-                <Text style={{ fontFamily: 'Anton_400Regular', color: colors.white, fontSize: 18, marginTop: 12, textAlign: 'center' }}>
-                    Fetching new questions for "{quizTopic}"
+                <Text
+                    style={{
+                        fontFamily: "Anton_400Regular",
+                        color: colors.white,
+                        fontSize: 18,
+                        marginTop: 12,
+                        textAlign: "center",
+                    }}
+                >
+                    Fetching new questions for &quot;{quizTopic}&quot;
                 </Text>
             </View>
         );
@@ -632,22 +740,21 @@ export default function DuelScreen() {
 
     // ── FINISHED SCREEN ──
     if (phase === "finished") {
-        let won = false;
-        let tied = false;
+        const oppScoreVal = lastOpponentScore ?? opponent?.score ?? 0;
+        const won = matchResult
+            ? !matchResult.tied && matchResult.winnerId === profileId
+            : activeGameType === "tug"
+              ? netRopePosition >= TUG_WIN_THRESHOLD
+              : score > oppScoreVal;
+        const tied = matchResult
+            ? matchResult.tied
+            : activeGameType !== "tug" && score === oppScoreVal;
 
-        if (gameType === "tug") {
-            won = netRopePosition >= TUG_WIN_THRESHOLD;
-            tied = false;
-        } else {
-            const opponentScore = lastOpponentScore ?? opponent?.score ?? 0;
-            won = score > opponentScore;
-            tied = score === opponentScore;
-        }
-
-        const opponentScore = lastOpponentScore ?? opponent?.score ?? 0;
         const statusEmoji = tied ? "🤝" : won ? "🏆" : "💥";
         const statusTitle = tied ? "IT'S A TIE!" : won ? "YOU WON!" : "NICE TRY!";
         const statusColor = tied ? colors.purple : won ? colors.green : colors.orange;
+        const opponentConnected = Boolean(opponent && opponent.connected);
+        const oppDisplayName = lastOpponentName || opponent?.name || "OPPONENT";
 
         return (
             <ScrollView
@@ -665,22 +772,24 @@ export default function DuelScreen() {
                 showsVerticalScrollIndicator={false}
             >
                 <Animated.View entering={zoomInEntering300} style={{ alignItems: "center" }}>
-                    <View style={{
-                        width: 96,
-                        height: 96,
-                        borderRadius: 48,
-                        backgroundColor: colors.black,
-                        borderWidth: 3,
-                        borderColor: statusColor,
-                        justifyContent: "center",
-                        alignItems: "center",
-                        marginBottom: spacing.md,
-                        shadowColor: statusColor,
-                        shadowOffset: { width: 4, height: 4 },
-                        shadowOpacity: 1,
-                        shadowRadius: 0,
-                        elevation: 5,
-                    }}>
+                    <View
+                        style={{
+                            width: 96,
+                            height: 96,
+                            borderRadius: 48,
+                            backgroundColor: colors.black,
+                            borderWidth: 3,
+                            borderColor: statusColor,
+                            justifyContent: "center",
+                            alignItems: "center",
+                            marginBottom: spacing.md,
+                            shadowColor: statusColor,
+                            shadowOffset: { width: 4, height: 4 },
+                            shadowOpacity: 1,
+                            shadowRadius: 0,
+                            elevation: 5,
+                        }}
+                    >
                         <Text style={{ fontSize: 48 }}>{statusEmoji}</Text>
                     </View>
                     <Text
@@ -696,6 +805,19 @@ export default function DuelScreen() {
                     >
                         {statusTitle}
                     </Text>
+                    {matchResult?.reason === "forfeit" && (
+                        <Text
+                            style={{
+                                fontFamily: "Anton_400Regular",
+                                fontSize: 14,
+                                color: colors.white + "90",
+                                marginTop: spacing.xs,
+                                letterSpacing: 1,
+                            }}
+                        >
+                            {won ? "OPPONENT DISCONNECTED — FORFEIT WIN" : "MATCH FORFEITED"}
+                        </Text>
+                    )}
                 </Animated.View>
 
                 {/* Score Cards */}
@@ -723,17 +845,46 @@ export default function DuelScreen() {
                         }}
                     >
                         <View style={{ flexDirection: "row", alignItems: "center", gap: 12, flex: 1, marginRight: 16 }}>
-                            <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: colors.green, justifyContent: "center", alignItems: "center", borderWidth: layout.cardBorderWidth, borderColor: colors.black, flexShrink: 0 }}>
-                                <Text style={{ fontSize: 24, fontFamily: "Anton_400Regular", color: colors.black }}>{name?.charAt(0).toUpperCase() || "P"}</Text>
+                            <View
+                                style={{
+                                    width: 48,
+                                    height: 48,
+                                    borderRadius: 24,
+                                    backgroundColor: colors.green,
+                                    justifyContent: "center",
+                                    alignItems: "center",
+                                    borderWidth: layout.cardBorderWidth,
+                                    borderColor: colors.black,
+                                    flexShrink: 0,
+                                }}
+                            >
+                                <Text style={{ fontSize: 24, fontFamily: "Anton_400Regular", color: colors.black }}>
+                                    {displayName?.charAt(0).toUpperCase() || "P"}
+                                </Text>
                             </View>
                             <View style={{ flex: 1 }}>
-                                <Text style={{ color: colors.black, fontSize: 22, fontFamily: "Anton_400Regular" }} numberOfLines={1} ellipsizeMode="tail">{name}</Text>
+                                <Text
+                                    style={{ color: colors.black, fontSize: 22, fontFamily: "Anton_400Regular" }}
+                                    numberOfLines={1}
+                                    ellipsizeMode="tail"
+                                >
+                                    {displayName}
+                                </Text>
                             </View>
                         </View>
-                        {gameType === "tug" ? (
-                            won ? <Text style={{ fontSize: 36 }}>👑</Text> : null
+                        {activeGameType === "tug" ? (
+                            won ? (
+                                <Text style={{ fontSize: 36 }}>👑</Text>
+                            ) : null
                         ) : (
-                            <Text style={{ color: colors.black, fontSize: 44, fontFamily: "Anton_400Regular", flexShrink: 0 }}>
+                            <Text
+                                style={{
+                                    color: colors.black,
+                                    fontSize: 44,
+                                    fontFamily: "Anton_400Regular",
+                                    flexShrink: 0,
+                                }}
+                            >
                                 {score}
                             </Text>
                         )}
@@ -759,18 +910,47 @@ export default function DuelScreen() {
                         }}
                     >
                         <View style={{ flexDirection: "row", alignItems: "center", gap: 12, flex: 1, marginRight: 16 }}>
-                            <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: colors.purple, justifyContent: "center", alignItems: "center", borderWidth: layout.cardBorderWidth, borderColor: colors.black, flexShrink: 0 }}>
-                                <Text style={{ fontSize: 24, fontFamily: "Anton_400Regular", color: colors.black }}>{(lastOpponentName || opponent?.name || "O").charAt(0).toUpperCase()}</Text>
+                            <View
+                                style={{
+                                    width: 48,
+                                    height: 48,
+                                    borderRadius: 24,
+                                    backgroundColor: colors.purple,
+                                    justifyContent: "center",
+                                    alignItems: "center",
+                                    borderWidth: layout.cardBorderWidth,
+                                    borderColor: colors.black,
+                                    flexShrink: 0,
+                                }}
+                            >
+                                <Text style={{ fontSize: 24, fontFamily: "Anton_400Regular", color: colors.black }}>
+                                    {oppDisplayName.charAt(0).toUpperCase()}
+                                </Text>
                             </View>
                             <View style={{ flex: 1 }}>
-                                <Text style={{ color: colors.black, fontSize: 22, fontFamily: "Anton_400Regular" }} numberOfLines={1} ellipsizeMode="tail">{lastOpponentName || opponent?.name || "OPPONENT"}</Text>
+                                <Text
+                                    style={{ color: colors.black, fontSize: 22, fontFamily: "Anton_400Regular" }}
+                                    numberOfLines={1}
+                                    ellipsizeMode="tail"
+                                >
+                                    {oppDisplayName}
+                                </Text>
                             </View>
                         </View>
-                        {gameType === "tug" ? (
-                            (!won && !tied) ? <Text style={{ fontSize: 36 }}>👑</Text> : null
+                        {activeGameType === "tug" ? (
+                            !won && !tied ? (
+                                <Text style={{ fontSize: 36 }}>👑</Text>
+                            ) : null
                         ) : (
-                            <Text style={{ color: colors.black, fontSize: 44, fontFamily: "Anton_400Regular", flexShrink: 0 }}>
-                                {opponentScore}
+                            <Text
+                                style={{
+                                    color: colors.black,
+                                    fontSize: 44,
+                                    fontFamily: "Anton_400Regular",
+                                    flexShrink: 0,
+                                }}
+                            >
+                                {oppScoreVal}
                             </Text>
                         )}
                     </View>
@@ -781,20 +961,22 @@ export default function DuelScreen() {
                     entering={FadeInUp.delay(500).duration(400)}
                     style={{ width: "100%", maxWidth: 340, marginTop: spacing.xxl, gap: spacing.sm }}
                 >
-                    {/* Rematch action */}
                     {(() => {
-                        const myRequest = myPresence?.rematchRequested;
-                        const oppRequest = opponent?.rematchRequested;
-
-                        // Check if opponent is completely gone
-                        if (!opponent) {
+                        if (!opponentConnected) {
                             return (
                                 <View style={{ gap: spacing.sm, width: "100%" }}>
                                     <View style={[styles.declinedStateContainer, { backgroundColor: colors.wrong }]}>
                                         <Text style={styles.declinedStateText}>👋 OPPONENT LEFT THE MATCH</Text>
                                     </View>
                                     <View style={{ alignItems: "center", paddingVertical: spacing.xs }}>
-                                        <Text style={{ fontFamily: "Anton_400Regular", fontSize: 13, color: colors.white + "80", textAlign: "center" }}>
+                                        <Text
+                                            style={{
+                                                fontFamily: "Anton_400Regular",
+                                                fontSize: 13,
+                                                color: colors.white + "80",
+                                                textAlign: "center",
+                                            }}
+                                        >
                                             YOU CANNOT REQUEST A REMATCH AS THEY HAVE ALREADY LEFT
                                         </Text>
                                     </View>
@@ -802,21 +984,23 @@ export default function DuelScreen() {
                             );
                         }
 
-                        if (oppRequest === "declined" || myRequest === "declined") {
+                        if (oppRematchState === "declined" || myRematchState === "declined") {
                             return (
                                 <View style={styles.declinedStateContainer}>
                                     <Text style={styles.declinedStateText}>❌ REMATCH DECLINED</Text>
                                 </View>
                             );
                         }
-                        if (myRequest && !oppRequest) {
+
+                        if (myRematchState === "requested" && oppRematchState !== "requested") {
                             return (
                                 <View style={styles.rematchStateContainer}>
                                     <Text style={styles.rematchStateText}>⏳ WAITING FOR OPPONENT...</Text>
                                 </View>
                             );
                         }
-                        if (oppRequest === true && !myRequest) {
+
+                        if (oppRematchState === "requested" && myRematchState === "none") {
                             return (
                                 <View style={{ gap: spacing.sm, width: "100%" }}>
                                     <CTAButton
@@ -832,6 +1016,7 @@ export default function DuelScreen() {
                                 </View>
                             );
                         }
+
                         return (
                             <CTAButton
                                 label="⚔️ REQUEST REMATCH"
@@ -846,7 +1031,11 @@ export default function DuelScreen() {
 
                 {/* Rematch Challenge Modal Overlay */}
                 <Modal
-                    visible={!!(opponent?.rematchRequested === true && !myPresence?.rematchRequested)}
+                    visible={Boolean(
+                        opponentConnected &&
+                            oppRematchState === "requested" &&
+                            myRematchState === "none"
+                    )}
                     transparent={true}
                     animationType="fade"
                 >
@@ -855,7 +1044,7 @@ export default function DuelScreen() {
                             <Text style={styles.challengeIcon}>⚡</Text>
                             <Text style={styles.challengeTitle}>REMATCH!</Text>
                             <Text style={styles.challengeMsg}>
-                                {opponent?.name || "Your opponent"} wants a rematch! Do you accept?
+                                {oppDisplayName} wants a rematch! Do you accept?
                             </Text>
                             <View style={{ gap: spacing.sm, width: "100%" }}>
                                 <CTAButton
@@ -877,6 +1066,10 @@ export default function DuelScreen() {
     }
 
     // ── PLAYING SCREEN ──
+    const oppDisplayedScore = lastOpponentScore ?? opponent?.score ?? 0;
+    const oppDisplayedQuestions = opponent?.questionsAnswered ?? 0;
+    const oppDisplayedName = opponent?.name || lastOpponentName || "Opponent";
+
     return (
         <View
             style={{
@@ -885,67 +1078,127 @@ export default function DuelScreen() {
             }}
         >
             <View style={{ flex: 1, paddingHorizontal: layout.screenPaddingH, paddingTop: spacing.xl }}>
-                
                 {/* Header info */}
                 <View style={{ marginBottom: spacing.md }}>
                     {/* Points & Timer Row */}
                     <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
                         <Animated.View style={[scoreStyle, { flex: 1 }]}>
-                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 40, color: colors.black, lineHeight: 40 }}>
-                                {gameType === "tug" ? pullCount : score}
+                            <Text
+                                style={{
+                                    fontFamily: "Anton_400Regular",
+                                    fontSize: 40,
+                                    color: colors.black,
+                                    lineHeight: 40,
+                                }}
+                            >
+                                {activeGameType === "tug" ? pullCount : score}
                             </Text>
-                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 10, color: colors.black + "60", marginTop: -2 }}>
-                                {gameType === "tug" ? "PULLS" : "POINTS"}
+                            <Text
+                                style={{
+                                    fontFamily: "Anton_400Regular",
+                                    fontSize: 10,
+                                    color: colors.black + "60",
+                                    marginTop: -2,
+                                }}
+                            >
+                                {activeGameType === "tug" ? "PULLS" : "POINTS"}
                             </Text>
                         </Animated.View>
-                        
+
                         <View style={{ flex: 1, alignItems: "center" }}>
-                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 28, color: timeLeft <= 5 ? colors.wrong : colors.black, lineHeight: 28 }}>
-                                {gameType === "tug" ? "🪢 TUG" : timeLeft}
+                            <Text
+                                style={{
+                                    fontFamily: "Anton_400Regular",
+                                    fontSize: 28,
+                                    color: timeLeft <= 5 ? colors.wrong : colors.black,
+                                    lineHeight: 28,
+                                }}
+                            >
+                                {activeGameType === "tug" ? "🪢 TUG" : timeLeft}
                             </Text>
-                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 10, color: colors.black + "60", marginTop: -2 }}>
-                                {gameType === "tug" ? "MODE" : "TIME LEFT"}
+                            <Text
+                                style={{
+                                    fontFamily: "Anton_400Regular",
+                                    fontSize: 10,
+                                    color: colors.black + "60",
+                                    marginTop: -2,
+                                }}
+                            >
+                                {activeGameType === "tug" ? "MODE" : "TIME LEFT"}
                             </Text>
                         </View>
-                        
+
                         <View style={{ flex: 1, alignItems: "flex-end" }}>
-                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 40, color: colors.black, lineHeight: 40 }}>
-                                {gameType === "tug" ? opponentPullCount : (opponent?.score ?? 0)}
+                            <Text
+                                style={{
+                                    fontFamily: "Anton_400Regular",
+                                    fontSize: 40,
+                                    color: colors.black,
+                                    lineHeight: 40,
+                                }}
+                            >
+                                {activeGameType === "tug" ? opponentPullCount : oppDisplayedScore}
                             </Text>
-                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 10, color: colors.black + "60", marginTop: -2 }}>
-                                {gameType === "tug" ? "PULLS" : "POINTS"}
+                            <Text
+                                style={{
+                                    fontFamily: "Anton_400Regular",
+                                    fontSize: 10,
+                                    color: colors.black + "60",
+                                    marginTop: -2,
+                                }}
+                            >
+                                {activeGameType === "tug" ? "PULLS" : "POINTS"}
                             </Text>
                         </View>
                     </View>
 
                     {/* Names Row (Fully Visible, Wraps to 2 lines instead of truncating) */}
-                    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginTop: spacing.xs }}>
+                    <View
+                        style={{
+                            flexDirection: "row",
+                            justifyContent: "space-between",
+                            alignItems: "flex-start",
+                            marginTop: spacing.xs,
+                        }}
+                    >
                         <View style={{ flex: 1.2 }}>
-                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 13, color: colors.black }} numberOfLines={2}>
-                                {(name || "You")}
+                            <Text
+                                style={{ fontFamily: "Anton_400Regular", fontSize: 13, color: colors.black }}
+                                numberOfLines={2}
+                            >
+                                {displayName || "You"}
                             </Text>
                         </View>
                         <View style={{ flex: 0.6 }} />
                         <View style={{ flex: 1.2, alignItems: "flex-end" }}>
-                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 13, color: colors.black, textAlign: "right" }} numberOfLines={2}>
-                                {(opponent?.name || "Opponent")}
+                            <Text
+                                style={{
+                                    fontFamily: "Anton_400Regular",
+                                    fontSize: 13,
+                                    color: colors.black,
+                                    textAlign: "right",
+                                }}
+                                numberOfLines={2}
+                            >
+                                {oppDisplayedName}
+                                {opponent && !opponent.connected ? " (RECONNECTING...)" : ""}
                             </Text>
                         </View>
                     </View>
                 </View>
 
                 {/* Tug of War Visual Rope Component */}
-                {gameType === "tug" && (
+                {activeGameType === "tug" && (
                     <View style={styles.ropeTrack}>
                         {/* Win line Left (You) */}
                         <View style={[styles.winLine, { left: "15%", borderColor: colors.green }]} />
-                        
+
                         {/* Win line Right (Opponent) */}
                         <View style={[styles.winLine, { right: "15%", borderColor: colors.purple }]} />
 
                         {/* Middle Line */}
                         <View style={[styles.middleLine]} />
-                        
+
                         {/* The Rope */}
                         <View style={styles.ropeLine} />
 
@@ -958,61 +1211,89 @@ export default function DuelScreen() {
                         {/* Status Label */}
                         <View style={styles.tugStatusContainer}>
                             <Text style={styles.tugStatusText}>
-                                {netRopePosition > 0 
-                                    ? `💥 PULLING TOWARDS YOU (+${netRopePosition})` 
-                                    : netRopePosition < 0 
-                                    ? `⚠️ PULLING TOWARDS OPPONENT (${netRopePosition})` 
-                                    : "🤝 ROPE IS IN THE MIDDLE"}
+                                {netRopePosition > 0
+                                    ? `💥 PULLING TOWARDS YOU (+${netRopePosition})`
+                                    : netRopePosition < 0
+                                      ? `⚠️ PULLING TOWARDS OPPONENT (${netRopePosition})`
+                                      : "🤝 ROPE IS IN THE MIDDLE"}
                             </Text>
                         </View>
                     </View>
                 )}
 
                 {/* Waiting Screen (When user finished all finite questions ahead of opponent) */}
-                {gameType === "quiz" && questionsAnswered >= totalQuestions ? (
+                {activeGameType === "quiz" && questionsAnswered >= totalQuestions ? (
                     <View style={{ flex: 1, justifyContent: "center", alignItems: "center", paddingVertical: spacing.md }}>
                         {/* Animated Finish Banner */}
                         <Animated.View entering={zoomInEntering300} style={{ alignItems: "center", marginBottom: spacing.xl }}>
-                            <View style={{
-                                width: 72,
-                                height: 72,
-                                borderRadius: 36,
-                                backgroundColor: colors.green,
-                                borderWidth: layout.cardBorderWidth,
-                                borderColor: colors.black,
-                                justifyContent: "center",
-                                alignItems: "center",
-                                marginBottom: spacing.sm,
-                                shadowColor: colors.black,
-                                shadowOffset: { width: 4, height: 4 },
-                                shadowOpacity: 1,
-                                shadowRadius: 0,
-                            }}>
+                            <View
+                                style={{
+                                    width: 72,
+                                    height: 72,
+                                    borderRadius: 36,
+                                    backgroundColor: colors.green,
+                                    borderWidth: layout.cardBorderWidth,
+                                    borderColor: colors.black,
+                                    justifyContent: "center",
+                                    alignItems: "center",
+                                    marginBottom: spacing.sm,
+                                    shadowColor: colors.black,
+                                    shadowOffset: { width: 4, height: 4 },
+                                    shadowOpacity: 1,
+                                    shadowRadius: 0,
+                                }}
+                            >
                                 <Text style={{ fontSize: 36 }}>🏁</Text>
                             </View>
-                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 28, color: colors.black, textAlign: "center" }}>
+                            <Text
+                                style={{
+                                    fontFamily: "Anton_400Regular",
+                                    fontSize: 28,
+                                    color: colors.black,
+                                    textAlign: "center",
+                                }}
+                            >
                                 YOU COMPLETED ALL QUESTIONS!
                             </Text>
-                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 16, color: colors.black + "80", textAlign: "center", marginTop: 4 }}>
+                            <Text
+                                style={{
+                                    fontFamily: "Anton_400Regular",
+                                    fontSize: 16,
+                                    color: colors.black + "80",
+                                    textAlign: "center",
+                                    marginTop: 4,
+                                }}
+                            >
                                 WAITING FOR OPPONENT TO FINISH... ⏳
                             </Text>
                         </Animated.View>
 
                         {/* Live Duel Race Track Card */}
-                        <View style={{
-                            width: "100%",
-                            maxWidth: 400,
-                            backgroundColor: colors.black,
-                            borderWidth: layout.cardBorderWidth,
-                            borderColor: colors.black,
-                            borderRadius: layout.borderRadius.xl,
-                            padding: spacing.lg,
-                            shadowColor: colors.purple,
-                            shadowOffset: { width: 6, height: 6 },
-                            shadowOpacity: 1,
-                            shadowRadius: 0,
-                        }}>
-                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 18, color: colors.green, textAlign: "center", marginBottom: spacing.md, letterSpacing: 1 }}>
+                        <View
+                            style={{
+                                width: "100%",
+                                maxWidth: 400,
+                                backgroundColor: colors.black,
+                                borderWidth: layout.cardBorderWidth,
+                                borderColor: colors.black,
+                                borderRadius: layout.borderRadius.xl,
+                                padding: spacing.lg,
+                                shadowColor: colors.purple,
+                                shadowOffset: { width: 6, height: 6 },
+                                shadowOpacity: 1,
+                                shadowRadius: 0,
+                            }}
+                        >
+                            <Text
+                                style={{
+                                    fontFamily: "Anton_400Regular",
+                                    fontSize: 18,
+                                    color: colors.green,
+                                    textAlign: "center",
+                                    marginBottom: spacing.md,
+                                    letterSpacing: 1,
+                                }}
+                            >
                                 🏎️ LIVE QUIZ RACE TRACK
                             </Text>
 
@@ -1026,20 +1307,24 @@ export default function DuelScreen() {
                                         {questionsAnswered} / {totalQuestions} Qs ({score} pts)
                                     </Text>
                                 </View>
-                                <View style={{
-                                    height: 20,
-                                    backgroundColor: colors.white + "20",
-                                    borderRadius: layout.borderRadius.pill,
-                                    borderWidth: 2,
-                                    borderColor: colors.white,
-                                    overflow: "hidden",
-                                    position: "relative",
-                                }}>
-                                    <View style={{
-                                        height: "100%",
-                                        width: `${Math.min(100, (questionsAnswered / totalQuestions) * 100)}%`,
-                                        backgroundColor: colors.green,
-                                    }} />
+                                <View
+                                    style={{
+                                        height: 20,
+                                        backgroundColor: colors.white + "20",
+                                        borderRadius: layout.borderRadius.pill,
+                                        borderWidth: 2,
+                                        borderColor: colors.white,
+                                        overflow: "hidden",
+                                        position: "relative",
+                                    }}
+                                >
+                                    <View
+                                        style={{
+                                            height: "100%",
+                                            width: `${Math.min(100, (questionsAnswered / totalQuestions) * 100)}%`,
+                                            backgroundColor: colors.green,
+                                        }}
+                                    />
                                 </View>
                             </View>
 
@@ -1047,38 +1332,91 @@ export default function DuelScreen() {
                             <View>
                                 <View style={{ flexDirection: "row", justifyContent: "space-between", marginBottom: 6 }}>
                                     <Text style={{ fontFamily: "Anton_400Regular", fontSize: 14, color: colors.purple }}>
-                                        {opponent?.name || "OPPONENT"} {((opponent?.questionsAnswered ?? 0) >= totalQuestions) ? "(FINISHED ✅)" : "(SOLVING... 🧠)"}
+                                        {oppDisplayedName}{" "}
+                                        {oppDisplayedQuestions >= totalQuestions ? "(FINISHED ✅)" : "(SOLVING... 🧠)"}
                                     </Text>
                                     <Text style={{ fontFamily: "Anton_400Regular", fontSize: 14, color: colors.white }}>
-                                        {opponent?.questionsAnswered ?? 0} / {totalQuestions} Qs ({opponent?.score ?? 0} pts)
+                                        {oppDisplayedQuestions} / {totalQuestions} Qs ({oppDisplayedScore} pts)
                                     </Text>
                                 </View>
-                                <View style={{
-                                    height: 20,
-                                    backgroundColor: colors.white + "20",
-                                    borderRadius: layout.borderRadius.pill,
-                                    borderWidth: 2,
-                                    borderColor: colors.white,
-                                    overflow: "hidden",
-                                    position: "relative",
-                                }}>
-                                    <View style={{
-                                        height: "100%",
-                                        width: `${Math.min(100, ((opponent?.questionsAnswered ?? 0) / totalQuestions) * 100)}%`,
-                                        backgroundColor: colors.purple,
-                                    }} />
+                                <View
+                                    style={{
+                                        height: 20,
+                                        backgroundColor: colors.white + "20",
+                                        borderRadius: layout.borderRadius.pill,
+                                        borderWidth: 2,
+                                        borderColor: colors.white,
+                                        overflow: "hidden",
+                                        position: "relative",
+                                    }}
+                                >
+                                    <View
+                                        style={{
+                                            height: "100%",
+                                            width: `${Math.min(100, (oppDisplayedQuestions / totalQuestions) * 100)}%`,
+                                            backgroundColor: colors.purple,
+                                        }}
+                                    />
                                 </View>
                             </View>
                         </View>
 
                         {/* Live Score Leader Status */}
-                        <View style={{ marginTop: spacing.xl, backgroundColor: colors.white, borderWidth: layout.cardBorderWidth, borderColor: colors.black, borderRadius: layout.borderRadius.lg, padding: spacing.md, width: "100%", maxWidth: 400 }}>
-                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 14, color: colors.black, textAlign: "center" }}>
-                                {score > (opponent?.score ?? 0)
+                        <View
+                            style={{
+                                marginTop: spacing.xl,
+                                backgroundColor: colors.white,
+                                borderWidth: layout.cardBorderWidth,
+                                borderColor: colors.black,
+                                borderRadius: layout.borderRadius.lg,
+                                padding: spacing.md,
+                                width: "100%",
+                                maxWidth: 400,
+                            }}
+                        >
+                            <Text
+                                style={{
+                                    fontFamily: "Anton_400Regular",
+                                    fontSize: 14,
+                                    color: colors.black,
+                                    textAlign: "center",
+                                }}
+                            >
+                                {score > oppDisplayedScore
                                     ? "🔥 YOU ARE CURRENTLY LEADING IN SCORE!"
-                                    : score < (opponent?.score ?? 0)
-                                    ? "⚡ OPPONENT HAS MORE POINTS! HANG IN THERE!"
-                                    : "🤝 IT'S CURRENTLY A TIE! SO CLOSE!"}
+                                    : score < oppDisplayedScore
+                                      ? "⚡ OPPONENT HAS MORE POINTS! HANG IN THERE!"
+                                      : "🤝 IT'S CURRENTLY A TIE! SO CLOSE!"}
+                            </Text>
+                        </View>
+                    </View>
+                ) : !currentQuestion ? (
+                    <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
+                        <View
+                            style={{
+                                backgroundColor: colors.white,
+                                borderWidth: layout.cardBorderWidth,
+                                borderColor: colors.black,
+                                borderRadius: layout.borderRadius.xl,
+                                paddingVertical: spacing.xl,
+                                paddingHorizontal: spacing.md,
+                                width: "100%",
+                                minHeight: 180,
+                                justifyContent: "center",
+                                alignItems: "center",
+                                gap: spacing.md,
+                            }}
+                        >
+                            <ActivityIndicator size="large" color={colors.black} />
+                            <Text
+                                style={{
+                                    fontFamily: "Anton_400Regular",
+                                    fontSize: 22,
+                                    color: colors.black,
+                                    textAlign: "center",
+                                }}
+                            >
+                                LOADING QUESTION...
                             </Text>
                         </View>
                     </View>
@@ -1086,26 +1424,30 @@ export default function DuelScreen() {
                     <>
                         {/* Question Card (Centered & Big Font) */}
                         <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
-                            <Animated.View style={[{ width: '100%' }, questionAnimStyle]}>
-                                <View style={{
-                                    backgroundColor: colors.white,
-                                    borderWidth: layout.cardBorderWidth,
-                                    borderColor: colors.black,
-                                    borderRadius: layout.borderRadius.xl,
-                                    paddingVertical: spacing.xl,
-                                    paddingHorizontal: spacing.md,
-                                    width: '100%',
-                                    minHeight: 180,
-                                    justifyContent: 'center',
-                                    alignItems: 'center',
-                                }}>
-                                    <Text style={{
-                                        fontFamily: 'Anton_400Regular',
-                                        fontSize: gameType === "quiz" ? 24 : 64,
-                                        color: colors.black,
-                                        textAlign: 'center',
-                                        paddingHorizontal: gameType === "quiz" ? spacing.md : 0,
-                                    }}>
+                            <Animated.View style={[{ width: "100%" }, questionAnimStyle]}>
+                                <View
+                                    style={{
+                                        backgroundColor: colors.white,
+                                        borderWidth: layout.cardBorderWidth,
+                                        borderColor: colors.black,
+                                        borderRadius: layout.borderRadius.xl,
+                                        paddingVertical: spacing.xl,
+                                        paddingHorizontal: spacing.md,
+                                        width: "100%",
+                                        minHeight: 180,
+                                        justifyContent: "center",
+                                        alignItems: "center",
+                                    }}
+                                >
+                                    <Text
+                                        style={{
+                                            fontFamily: "Anton_400Regular",
+                                            fontSize: activeGameType === "quiz" ? 24 : 64,
+                                            color: colors.black,
+                                            textAlign: "center",
+                                            paddingHorizontal: activeGameType === "quiz" ? spacing.md : 0,
+                                        }}
+                                    >
                                         {currentQuestion.expression}
                                     </Text>
                                 </View>
@@ -1113,13 +1455,26 @@ export default function DuelScreen() {
                         </View>
 
                         {/* Options Grid */}
-                        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.md, justifyContent: "space-between", marginBottom: spacing.xxxl }}>
-                            {currentQuestion.options.map((option: any, i: number) => {
+                        <View
+                            style={{
+                                flexDirection: "row",
+                                flexWrap: "wrap",
+                                gap: spacing.md,
+                                justifyContent: "space-between",
+                                marginBottom: spacing.xxxl,
+                            }}
+                        >
+                            {currentQuestion.options.map((option, i) => {
                                 let state: "default" | "selected" | "correct" | "wrong" | "disabled" = "default";
                                 if (selectedOption !== null) {
-                                    if (option === correctOption) {
+                                    if (correctOption === null) {
+                                        state = matchesOption(option, selectedOption) ? "selected" : "disabled";
+                                    } else if (matchesOption(option, correctOption)) {
                                         state = "correct";
-                                    } else if (option === selectedOption && option !== correctOption) {
+                                    } else if (
+                                        matchesOption(option, selectedOption) &&
+                                        !matchesOption(option, correctOption)
+                                    ) {
                                         state = "wrong";
                                     } else {
                                         state = "disabled";
@@ -1128,11 +1483,11 @@ export default function DuelScreen() {
 
                                 return (
                                     <View key={`${questionIndex}-${i}`} style={{ width: "47%" }}>
-                                        <AnswerButton 
-                                            label={option.toString()} 
-                                            state={state} 
-                                            disabled={selectedOption !== null}
-                                            onPress={() => handleAnswer(option)} 
+                                        <AnswerButton
+                                            label={option.toString()}
+                                            state={state}
+                                            disabled={selectedOption !== null || timeLeft <= 0}
+                                            onPress={() => handleAnswer(option)}
                                         />
                                     </View>
                                 );

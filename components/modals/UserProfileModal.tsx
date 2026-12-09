@@ -1,15 +1,25 @@
 import { View, Text, Modal, StyleSheet } from "react-native";
 import { colors, layout, spacing } from "../../constants/theme";
+import type { PresenceStatus } from "../../lib/realtime";
 import { CTAButton } from "../Button";
+
+export interface UserProfileModalUser {
+  id: string;
+  name: string;
+  avatarColor: string;
+  wins?: number;
+  losses?: number;
+  status?: PresenceStatus | "offline";
+}
 
 interface UserProfileModalProps {
   visible: boolean;
-  selectedUser: any | null;
+  selectedUser: UserProfileModalUser | null;
   profileId: string;
   getFriendship: (userId: string) => { id: string; status: string; type: string } | null;
-  handleFriendAction: (targetUser: any) => void;
-  handleDeclineFriendRequest: (targetUser: any) => void;
-  handleChallengeUser: (targetUser: any) => void;
+  handleFriendAction: (targetUser: UserProfileModalUser) => void;
+  handleDeclineFriendRequest: (targetUser: UserProfileModalUser) => void;
+  handleChallengeUser: (targetUser: UserProfileModalUser) => void;
   onClose: () => void;
 }
 
@@ -31,6 +41,8 @@ export function UserProfileModal({
         return colors.orange;
       case "in-lobby":
         return colors.yellow;
+      case "offline":
+        return colors.white + "80";
       default:
         return colors.green;
     }
@@ -42,6 +54,8 @@ export function UserProfileModal({
         return "⚔️ IN GAME";
       case "in-lobby":
         return "⏳ IN LOBBY";
+      case "offline":
+        return "⚫ OFFLINE";
       default:
         return "🟢 READY";
     }

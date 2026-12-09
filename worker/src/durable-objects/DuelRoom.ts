@@ -1,0 +1,1962 @@
+import { DurableObject } from "cloudflare:workers";
+import type { Env } from "../env";
+import { generateQuestion, roomIdToSeed } from "../../../shared/math";
+import {
+  MODE_DURATION_MS,
+  type DuelClientMessage,
+  type DuelPlayerSnapshot,
+  type DuelServerMessage,
+  type FinalPlayerScore,
+  type GameType,
+  type MatchEndReason,
+  type QuestionPayload,
+  type RematchState,
+  type RoomPhase,
+} from "../../../shared/protocol";
+import { generateQuizQuestions } from "../routes/quiz";
+import {
+  clampTzOffsetMinutes,
+  computeUpdatedPlayerStats,
+} from "../utils/streaks";
+
+const COUNTDOWN_MS = 3_000;
+const ANSWER_GRACE_MS = 250;
+const ANSWER_RATE_LIMIT_MS = 550;
+const ABANDON_TIMEOUT_MS = 20_000;
+const FINISHED_CLEANUP_MS = 5 * 60_000;
+const LOBBY_IDLE_TIMEOUT_MS = 15 * 60_000;
+const TUG_WIN_THRESHOLD = 5;
+const MIN_QUIZ_QUESTIONS = 15;
+const MAX_QUIZ_QUESTIONS = 30;
+const DEFAULT_QUIZ_TOPIC = "General Knowledge";
+const REMATCH_SEED_PRIME = 7919;
+const SEED_MODULUS = 2147483647;
+
+type AlarmKind = "start" | "abandon" | "timeout" | "cleanup";
+
+type RoomMetaRow = {
+  id: number;
+  room_id: string;
+  host_profile_id: string;
+  game_type: string;
+  phase: string;
+  quiz_topic: string;
+  question_count: number;
+  seed: number;
+  rematch_count: number;
+  started_at: number | null;
+  ends_at: number | null;
+  created_at: number;
+  last_activity_at: number;
+  stats_persisted: number;
+  is_generating: number;
+  winner_id: string | null;
+  tied: number;
+  end_reason: string | null;
+  final_scores_json: string | null;
+  next_alarm_at: number | null;
+  next_alarm_kind: string | null;
+};
+
+type PlayerRow = {
+  profile_id: string;
+  name: string;
+  avatar_color: string;
+  is_host: number;
+  connected: number;
+  disconnected_at: number | null;
+  score: number;
+  streak: number;
+  pull_count: number;
+  questions_answered: number;
+  question_index: number;
+  last_answer_at: number;
+  tz_offset_minutes: number;
+  rematch_state: string;
+};
+
+type QuizQuestionRow = {
+  idx: number;
+  expression: string;
+  options_json: string;
+  correct_answer: string;
+};
+
+type D1ProfileStatsRow = {
+  id: string;
+  wins: number;
+  losses: number;
+  streak_count: number;
+  streak_days: string;
+};
+
+interface SocketAttachment {
+  profileId: string;
+  name: string;
+  avatarColor: string;
+}
+
+function isValidGameType(value: unknown): value is GameType {
+  return value === "math" || value === "tug" || value === "quiz";
+}
+
+function clampQuestionCount(value: unknown, fallback: number): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.min(
+    MAX_QUIZ_QUESTIONS,
+    Math.max(MIN_QUIZ_QUESTIONS, Math.trunc(value)),
+  );
+}
+
+function normalizeQuizTopic(value: unknown, fallback: string): string {
+  if (typeof value !== "string") {
+    return fallback;
+  }
+  const trimmed = value.trim().slice(0, 60);
+  return trimmed.length > 0 ? trimmed : DEFAULT_QUIZ_TOPIC;
+}
+
+function extractRoomId(request: Request): string {
+  const headerRoomId = request.headers.get("X-Room-Id")?.trim();
+  if (headerRoomId) {
+    return headerRoomId.toUpperCase();
+  }
+  const pathname = new URL(request.url).pathname;
+  const match = pathname.match(/\/ws\/room\/([^/]+)/i);
+  if (match && match[1]) {
+    return decodeURIComponent(match[1]).toUpperCase();
+  }
+  const parts = pathname.split("/").filter(Boolean);
+  const last = parts[parts.length - 1];
+  return last ? decodeURIComponent(last).toUpperCase() : "ROOM";
+}
+
+export class DuelRoom extends DurableObject<Env> {
+  private schemaReady = false;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.ctx.blockConcurrencyWhile(async () => {
+      this.ensureSchema();
+    });
+  }
+
+  private ensureSchema(): void {
+    if (this.schemaReady) {
+      return;
+    }
+    this.ctx.storage.sql.exec(`
+      CREATE TABLE IF NOT EXISTS room_meta (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        room_id TEXT NOT NULL,
+        host_profile_id TEXT NOT NULL,
+        game_type TEXT NOT NULL,
+        phase TEXT NOT NULL,
+        quiz_topic TEXT NOT NULL,
+        question_count INTEGER NOT NULL,
+        seed INTEGER NOT NULL,
+        rematch_count INTEGER NOT NULL,
+        started_at INTEGER,
+        ends_at INTEGER,
+        created_at INTEGER NOT NULL,
+        last_activity_at INTEGER NOT NULL,
+        stats_persisted INTEGER NOT NULL DEFAULT 0,
+        is_generating INTEGER NOT NULL DEFAULT 0,
+        winner_id TEXT,
+        tied INTEGER NOT NULL DEFAULT 0,
+        end_reason TEXT,
+        final_scores_json TEXT,
+        next_alarm_at INTEGER,
+        next_alarm_kind TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS players (
+        profile_id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        avatar_color TEXT NOT NULL,
+        is_host INTEGER NOT NULL,
+        connected INTEGER NOT NULL,
+        disconnected_at INTEGER,
+        score INTEGER NOT NULL,
+        streak INTEGER NOT NULL,
+        pull_count INTEGER NOT NULL,
+        questions_answered INTEGER NOT NULL,
+        question_index INTEGER NOT NULL,
+        last_answer_at INTEGER NOT NULL,
+        tz_offset_minutes INTEGER NOT NULL DEFAULT 0,
+        rematch_state TEXT NOT NULL DEFAULT 'none'
+      );
+
+      CREATE TABLE IF NOT EXISTS questions (
+        idx INTEGER PRIMARY KEY,
+        expression TEXT NOT NULL,
+        options_json TEXT NOT NULL,
+        correct_answer TEXT NOT NULL
+      );
+    `);
+    this.schemaReady = true;
+  }
+
+  private getRoomMeta(): RoomMetaRow | null {
+    const rows = this.ctx.storage.sql
+      .exec<RoomMetaRow>("SELECT * FROM room_meta WHERE id = 1")
+      .toArray();
+    return rows[0] ?? null;
+  }
+
+  private getPlayers(): PlayerRow[] {
+    return this.ctx.storage.sql
+      .exec<PlayerRow>(
+        "SELECT * FROM players ORDER BY is_host DESC, profile_id ASC",
+      )
+      .toArray();
+  }
+
+  private getPlayer(profileId: string): PlayerRow | null {
+    const rows = this.ctx.storage.sql
+      .exec<PlayerRow>(
+        "SELECT * FROM players WHERE profile_id = ?1",
+        profileId,
+      )
+      .toArray();
+    return rows[0] ?? null;
+  }
+
+  private toPlayerSnapshot(p: PlayerRow): DuelPlayerSnapshot {
+    return {
+      profileId: p.profile_id,
+      name: p.name,
+      avatarColor: p.avatar_color,
+      isHost: p.is_host === 1,
+      connected: p.connected === 1,
+      score: p.score,
+      streak: p.streak,
+      pullCount: p.pull_count,
+      questionsAnswered: p.questions_answered,
+      questionIndex: p.question_index,
+      rematchState: p.rematch_state as RematchState,
+    };
+  }
+
+  private computeNetRopePosition(players: PlayerRow[]): number {
+    const host = players.find((p) => p.is_host === 1);
+    const guest = players.find((p) => p.is_host === 0);
+    return (host?.pull_count ?? 0) - (guest?.pull_count ?? 0);
+  }
+
+  private buildQuestionPayload(
+    meta: RoomMetaRow,
+    index: number,
+  ): QuestionPayload | null {
+    if (meta.game_type === "quiz") {
+      if (index >= meta.question_count) {
+        return null;
+      }
+      const rows = this.ctx.storage.sql
+        .exec<Pick<QuizQuestionRow, "idx" | "expression" | "options_json">>(
+          "SELECT idx, expression, options_json FROM questions WHERE idx = ?1",
+          index,
+        )
+        .toArray();
+      const row = rows[0];
+      if (!row) {
+        return null;
+      }
+      const options = JSON.parse(row.options_json) as string[];
+      return {
+        index: row.idx,
+        expression: row.expression,
+        options,
+      };
+    }
+
+    const q = generateQuestion(index, meta.seed);
+    return {
+      index,
+      expression: q.expression,
+      options: q.options,
+    };
+  }
+
+  private buildRoomStateMessage(
+    meta: RoomMetaRow,
+    players: PlayerRow[],
+    forPlayer: PlayerRow,
+    now: number,
+  ): DuelServerMessage {
+    let currentQuestion: QuestionPayload | null = null;
+    if (meta.phase === "playing") {
+      if (
+        meta.game_type !== "quiz" ||
+        forPlayer.questions_answered < meta.question_count
+      ) {
+        currentQuestion = this.buildQuestionPayload(
+          meta,
+          forPlayer.question_index,
+        );
+      }
+    }
+
+    let finalScores: Record<string, FinalPlayerScore> | undefined;
+    if (meta.final_scores_json) {
+      try {
+        finalScores = JSON.parse(meta.final_scores_json) as Record<
+          string,
+          FinalPlayerScore
+        >;
+      } catch {
+        finalScores = undefined;
+      }
+    }
+
+    return {
+      type: "room_state",
+      roomId: meta.room_id,
+      phase: meta.phase as RoomPhase,
+      gameType: meta.game_type as GameType,
+      quizTopic: meta.quiz_topic,
+      questionCount: meta.question_count,
+      rematchCount: meta.rematch_count,
+      isGenerating: meta.is_generating === 1,
+      startedAt: meta.started_at,
+      endsAt: meta.ends_at,
+      serverTime: now,
+      players: players.map((p) => this.toPlayerSnapshot(p)),
+      netRopePosition: this.computeNetRopePosition(players),
+      currentQuestion,
+      ...(meta.phase === "finished"
+        ? {
+            winnerId: meta.winner_id,
+            tied: meta.tied === 1,
+            reason: (meta.end_reason as MatchEndReason | null) ?? null,
+            finalScores,
+          }
+        : {}),
+    };
+  }
+
+  private send(ws: WebSocket, msg: DuelServerMessage): void {
+    try {
+      ws.send(JSON.stringify(msg));
+    } catch {
+      // Ignore already closed sockets
+    }
+  }
+
+  private sendError(
+    ws: WebSocket,
+    code: string,
+    message: string,
+    now = Date.now(),
+  ): void {
+    this.send(ws, {
+      type: "error",
+      code,
+      message,
+      serverTime: now,
+    });
+  }
+
+  private broadcast(msg: DuelServerMessage, excludeWs?: WebSocket): void {
+    const payload = JSON.stringify(msg);
+    for (const ws of this.ctx.getWebSockets()) {
+      if (excludeWs && ws === excludeWs) {
+        continue;
+      }
+      try {
+        ws.send(payload);
+      } catch {
+        // Ignore already closed sockets
+      }
+    }
+  }
+
+  private async scheduleNextAlarm(): Promise<void> {
+    const meta = this.getRoomMeta();
+    if (!meta) {
+      return;
+    }
+
+    const candidates: Array<{ at: number; kind: AlarmKind }> = [];
+
+    if (meta.phase === "lobby") {
+      candidates.push({
+        at: meta.last_activity_at + LOBBY_IDLE_TIMEOUT_MS,
+        kind: "cleanup",
+      });
+    } else if (meta.phase === "countdown") {
+      if (meta.started_at !== null) {
+        candidates.push({ at: meta.started_at, kind: "start" });
+      }
+      for (const p of this.getPlayers()) {
+        if (p.connected === 0 && p.disconnected_at !== null) {
+          candidates.push({
+            at: p.disconnected_at + ABANDON_TIMEOUT_MS,
+            kind: "abandon",
+          });
+        }
+      }
+    } else if (meta.phase === "playing") {
+      if (meta.ends_at !== null) {
+        candidates.push({ at: meta.ends_at, kind: "timeout" });
+      }
+      for (const p of this.getPlayers()) {
+        if (p.connected === 0 && p.disconnected_at !== null) {
+          candidates.push({
+            at: p.disconnected_at + ABANDON_TIMEOUT_MS,
+            kind: "abandon",
+          });
+        }
+      }
+    } else if (meta.phase === "finished") {
+      candidates.push({
+        at: meta.last_activity_at + FINISHED_CLEANUP_MS,
+        kind: "cleanup",
+      });
+    }
+
+    if (candidates.length === 0) {
+      this.ctx.storage.sql.exec(
+        "UPDATE room_meta SET next_alarm_at = NULL, next_alarm_kind = NULL WHERE id = 1",
+      );
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+
+    candidates.sort((a, b) => a.at - b.at);
+    const next = candidates[0];
+
+    this.ctx.storage.sql.exec(
+      "UPDATE room_meta SET next_alarm_at = ?1, next_alarm_kind = ?2 WHERE id = 1",
+      next.at,
+      next.kind,
+    );
+    await this.ctx.storage.setAlarm(next.at);
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const upgradeHeader = request.headers.get("Upgrade");
+    if (!upgradeHeader || upgradeHeader.toLowerCase() !== "websocket") {
+      return new Response("Expected Upgrade: websocket", { status: 426 });
+    }
+
+    const profileId = request.headers.get("X-Profile-Id")?.trim();
+    const name = request.headers.get("X-Profile-Name")?.trim() || "Player";
+    const avatarColor =
+      request.headers.get("X-Profile-Color")?.trim() || "green";
+
+    if (!profileId) {
+      return new Response(
+        JSON.stringify({ ok: false, error: "Unauthorized" }),
+        {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        },
+      );
+    }
+
+    const url = new URL(request.url);
+    const roomId = extractRoomId(request);
+    const queryGameType = url.searchParams.get("gameType");
+    const queryTz = url.searchParams.get("tzOffsetMinutes");
+    const parsedTz =
+      queryTz !== null && queryTz.trim() !== "" ? Number(queryTz) : undefined;
+
+    return this.ctx.blockConcurrencyWhile(async () => {
+      this.ensureSchema();
+      const now = Date.now();
+      let meta = this.getRoomMeta();
+      const players = this.getPlayers();
+      const existingPlayer = players.find((p) => p.profile_id === profileId);
+
+      if (!existingPlayer && players.length >= 2) {
+        const pair = new WebSocketPair();
+        const [client, server] = Object.values(pair);
+        server.accept();
+        server.send(
+          JSON.stringify({
+            type: "error",
+            code: "ROOM_FULL",
+            message: "Room already has 2 players",
+            serverTime: now,
+          } satisfies DuelServerMessage),
+        );
+        server.close(1008, "Room is full");
+        return new Response(null, { status: 101, webSocket: client });
+      }
+
+      // Replace any previous socket for this profileId
+      const priorSockets = this.ctx.getWebSockets(profileId);
+      for (const oldWs of priorSockets) {
+        try {
+          oldWs.close(1000, "Replaced by newer connection");
+        } catch {
+          // Ignore close errors on stale sockets
+        }
+      }
+
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      this.ctx.acceptWebSocket(server, [profileId]);
+      server.serializeAttachment({
+        profileId,
+        name,
+        avatarColor,
+      } satisfies SocketAttachment);
+
+      if (!meta) {
+        const initialGameType: GameType = isValidGameType(queryGameType)
+          ? queryGameType
+          : "math";
+        const seed = roomIdToSeed(roomId) || 1;
+        this.ctx.storage.sql.exec(
+          `INSERT INTO room_meta (
+            id, room_id, host_profile_id, game_type, phase, quiz_topic,
+            question_count, seed, rematch_count, started_at, ends_at,
+            created_at, last_activity_at, stats_persisted, is_generating
+          ) VALUES (1, ?1, ?2, ?3, 'lobby', ?4, ?5, ?6, 0, NULL, NULL, ?7, ?7, 0, 0)`,
+          roomId,
+          profileId,
+          initialGameType,
+          DEFAULT_QUIZ_TOPIC,
+          MIN_QUIZ_QUESTIONS,
+          seed,
+          now,
+        );
+        meta = this.getRoomMeta()!;
+      } else if (meta.phase === "lobby") {
+        this.ctx.storage.sql.exec(
+          "UPDATE room_meta SET last_activity_at = ?1 WHERE id = 1",
+          now,
+        );
+        meta = this.getRoomMeta()!;
+      }
+
+      if (!existingPlayer) {
+        const isHost = meta.host_profile_id === profileId ? 1 : 0;
+        const tzOffset =
+          parsedTz !== undefined && Number.isFinite(parsedTz)
+            ? clampTzOffsetMinutes(parsedTz)
+            : 0;
+        this.ctx.storage.sql.exec(
+          `INSERT INTO players (
+            profile_id, name, avatar_color, is_host, connected, disconnected_at,
+            score, streak, pull_count, questions_answered, question_index,
+            last_answer_at, tz_offset_minutes, rematch_state
+          ) VALUES (?1, ?2, ?3, ?4, 1, NULL, 0, 0, 0, 0, 0, 0, ?5, 'none')`,
+          profileId,
+          name,
+          avatarColor,
+          isHost,
+          tzOffset,
+        );
+      } else {
+        if (parsedTz !== undefined && Number.isFinite(parsedTz)) {
+          this.ctx.storage.sql.exec(
+            `UPDATE players
+             SET connected = 1,
+                 disconnected_at = NULL,
+                 name = ?1,
+                 avatar_color = ?2,
+                 tz_offset_minutes = ?3
+             WHERE profile_id = ?4`,
+            name,
+            avatarColor,
+            clampTzOffsetMinutes(parsedTz),
+            profileId,
+          );
+        } else {
+          this.ctx.storage.sql.exec(
+            `UPDATE players
+             SET connected = 1,
+                 disconnected_at = NULL,
+                 name = ?1,
+                 avatar_color = ?2
+             WHERE profile_id = ?3`,
+            name,
+            avatarColor,
+            profileId,
+          );
+        }
+      }
+
+      const updatedPlayers = this.getPlayers();
+      const currentPlayer = updatedPlayers.find(
+        (p) => p.profile_id === profileId,
+      )!;
+
+      this.send(
+        server,
+        this.buildRoomStateMessage(meta, updatedPlayers, currentPlayer, now),
+      );
+
+      this.broadcast(
+        {
+          type: "player_presence",
+          profileId,
+          connected: true,
+          disconnectedAt: null,
+          players: updatedPlayers.map((p) => this.toPlayerSnapshot(p)),
+          serverTime: now,
+        },
+        server,
+      );
+
+      await this.scheduleNextAlarm();
+
+      return new Response(null, { status: 101, webSocket: client });
+    });
+  }
+
+  async webSocketMessage(
+    ws: WebSocket,
+    message: string | ArrayBuffer,
+  ): Promise<void> {
+    if (typeof message !== "string") {
+      this.sendError(ws, "INVALID_MESSAGE", "Binary messages are not supported");
+      return;
+    }
+
+    let parsed: DuelClientMessage;
+    try {
+      parsed = JSON.parse(message) as DuelClientMessage;
+    } catch {
+      this.sendError(ws, "INVALID_JSON", "Malformed JSON message");
+      return;
+    }
+
+    if (!parsed || typeof parsed !== "object" || typeof parsed.type !== "string") {
+      this.sendError(ws, "INVALID_MESSAGE", "Missing message type");
+      return;
+    }
+
+    if (parsed.type === "ping") {
+      this.send(ws, {
+        type: "pong",
+        clientTime: parsed.clientTime,
+        serverTime: Date.now(),
+      });
+      return;
+    }
+
+    const attachment = ws.deserializeAttachment() as SocketAttachment | null;
+    if (!attachment?.profileId) {
+      this.sendError(ws, "UNAUTHORIZED", "Missing socket identity");
+      return;
+    }
+
+    if (parsed.type === "start_game") {
+      await this.handleStartGame(ws, attachment.profileId, parsed);
+      return;
+    }
+
+    if (parsed.type === "rematch_request") {
+      await this.handleRematchRequest(ws, attachment.profileId, parsed);
+      return;
+    }
+
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const now = Date.now();
+      const meta = this.getRoomMeta();
+      const player = this.getPlayer(attachment.profileId);
+
+      if (!meta || !player) {
+        this.sendError(ws, "ROOM_NOT_FOUND", "Room state does not exist", now);
+        return;
+      }
+
+      switch (parsed.type) {
+        case "join":
+          await this.handleJoinMessage(ws, meta, player, parsed, now);
+          break;
+        case "config_update":
+          await this.handleConfigUpdate(ws, meta, player, parsed, now);
+          break;
+        case "answer":
+          await this.handleAnswer(ws, meta, player, parsed, now);
+          break;
+        case "rematch_decline":
+          this.handleRematchDecline(ws, meta, player, now);
+          break;
+        default:
+          this.sendError(
+            ws,
+            "UNKNOWN_MESSAGE",
+            "Unsupported message type",
+            now,
+          );
+      }
+    });
+  }
+
+  private async handleJoinMessage(
+    ws: WebSocket,
+    meta: RoomMetaRow,
+    player: PlayerRow,
+    msg: Extract<DuelClientMessage, { type: "join" }>,
+    now: number,
+  ): Promise<void> {
+    if (
+      typeof msg.tzOffsetMinutes === "number" &&
+      Number.isFinite(msg.tzOffsetMinutes)
+    ) {
+      this.ctx.storage.sql.exec(
+        "UPDATE players SET tz_offset_minutes = ?1 WHERE profile_id = ?2",
+        clampTzOffsetMinutes(msg.tzOffsetMinutes),
+        player.profile_id,
+      );
+    }
+
+    let updatedMeta = meta;
+    if (meta.phase === "lobby" && player.is_host === 1 && meta.is_generating === 0) {
+      const hasConfigChange =
+        msg.gameType !== undefined ||
+        msg.quizTopic !== undefined ||
+        msg.questionCount !== undefined;
+
+      if (hasConfigChange) {
+        const nextGameType: GameType = isValidGameType(msg.gameType)
+          ? msg.gameType
+          : (meta.game_type as GameType);
+        const nextTopic =
+          msg.quizTopic !== undefined
+            ? normalizeQuizTopic(msg.quizTopic, meta.quiz_topic)
+            : meta.quiz_topic;
+        const nextCount =
+          msg.questionCount !== undefined
+            ? clampQuestionCount(msg.questionCount, meta.question_count)
+            : meta.question_count;
+
+        this.ctx.storage.sql.exec(
+          `UPDATE room_meta
+           SET game_type = ?1, quiz_topic = ?2, question_count = ?3, last_activity_at = ?4
+           WHERE id = 1`,
+          nextGameType,
+          nextTopic,
+          nextCount,
+          now,
+        );
+        updatedMeta = this.getRoomMeta()!;
+
+        this.broadcast(
+          {
+            type: "config_updated",
+            gameType: nextGameType,
+            quizTopic: nextTopic,
+            questionCount: nextCount,
+            serverTime: now,
+          },
+          ws,
+        );
+        await this.scheduleNextAlarm();
+      }
+    }
+
+    const updatedPlayers = this.getPlayers();
+    const updatedPlayer = updatedPlayers.find(
+      (p) => p.profile_id === player.profile_id,
+    )!;
+    this.send(
+      ws,
+      this.buildRoomStateMessage(updatedMeta, updatedPlayers, updatedPlayer, now),
+    );
+  }
+
+  private async handleConfigUpdate(
+    ws: WebSocket,
+    meta: RoomMetaRow,
+    player: PlayerRow,
+    msg: Extract<DuelClientMessage, { type: "config_update" }>,
+    now: number,
+  ): Promise<void> {
+    if (meta.phase !== "lobby") {
+      this.sendError(
+        ws,
+        "INVALID_PHASE",
+        "Configuration can only be updated in lobby",
+        now,
+      );
+      return;
+    }
+    if (player.is_host !== 1) {
+      this.sendError(
+        ws,
+        "NOT_HOST",
+        "Only the host can update room configuration",
+        now,
+      );
+      return;
+    }
+    if (meta.is_generating === 1) {
+      this.sendError(
+        ws,
+        "GENERATING_QUIZ",
+        "Cannot update configuration while quiz is generating",
+        now,
+      );
+      return;
+    }
+    if (msg.gameType !== undefined && !isValidGameType(msg.gameType)) {
+      this.sendError(ws, "INVALID_CONFIG", "Invalid gameType", now);
+      return;
+    }
+
+    const nextGameType: GameType =
+      msg.gameType ?? (meta.game_type as GameType);
+    const nextTopic =
+      msg.quizTopic !== undefined
+        ? normalizeQuizTopic(msg.quizTopic, meta.quiz_topic)
+        : meta.quiz_topic;
+    const nextCount =
+      msg.questionCount !== undefined
+        ? clampQuestionCount(msg.questionCount, meta.question_count)
+        : meta.question_count;
+
+    this.ctx.storage.sql.exec(
+      `UPDATE room_meta
+       SET game_type = ?1, quiz_topic = ?2, question_count = ?3, last_activity_at = ?4
+       WHERE id = 1`,
+      nextGameType,
+      nextTopic,
+      nextCount,
+      now,
+    );
+
+    this.broadcast({
+      type: "config_updated",
+      gameType: nextGameType,
+      quizTopic: nextTopic,
+      questionCount: nextCount,
+      serverTime: now,
+    });
+
+    await this.scheduleNextAlarm();
+  }
+
+  private async handleStartGame(
+    ws: WebSocket,
+    profileId: string,
+    msg: Extract<DuelClientMessage, { type: "start_game" }>,
+  ): Promise<void> {
+    let quizParams: { topic: string; count: number; gameType: GameType } | null =
+      null;
+
+    const canProceed = await this.ctx.blockConcurrencyWhile(async () => {
+      const now = Date.now();
+      const meta = this.getRoomMeta();
+      const player = this.getPlayer(profileId);
+
+      if (!meta || !player) {
+        this.sendError(ws, "ROOM_NOT_FOUND", "Room state does not exist", now);
+        return false;
+      }
+      if (meta.phase !== "lobby") {
+        this.sendError(
+          ws,
+          "INVALID_PHASE",
+          "Game can only be started from lobby",
+          now,
+        );
+        return false;
+      }
+      if (player.is_host !== 1) {
+        this.sendError(ws, "NOT_HOST", "Only the host can start the game", now);
+        return false;
+      }
+      if (meta.is_generating === 1) {
+        this.sendError(
+          ws,
+          "GENERATING_QUIZ",
+          "Quiz generation already in progress",
+          now,
+        );
+        return false;
+      }
+      if (msg.gameType !== undefined && !isValidGameType(msg.gameType)) {
+        this.sendError(ws, "INVALID_CONFIG", "Invalid gameType", now);
+        return false;
+      }
+
+      if (
+        typeof msg.tzOffsetMinutes === "number" &&
+        Number.isFinite(msg.tzOffsetMinutes)
+      ) {
+        this.ctx.storage.sql.exec(
+          "UPDATE players SET tz_offset_minutes = ?1 WHERE profile_id = ?2",
+          clampTzOffsetMinutes(msg.tzOffsetMinutes),
+          profileId,
+        );
+      }
+
+      const nextGameType: GameType =
+        msg.gameType ?? (meta.game_type as GameType);
+      const nextTopic =
+        msg.quizTopic !== undefined
+          ? normalizeQuizTopic(msg.quizTopic, meta.quiz_topic)
+          : meta.quiz_topic;
+      const nextCount =
+        msg.questionCount !== undefined
+          ? clampQuestionCount(msg.questionCount, meta.question_count)
+          : meta.question_count;
+
+      if (nextGameType === "quiz") {
+        this.ctx.storage.sql.exec(
+          `UPDATE room_meta
+           SET game_type = ?1, quiz_topic = ?2, question_count = ?3,
+               is_generating = 1, last_activity_at = ?4
+           WHERE id = 1`,
+          nextGameType,
+          nextTopic,
+          nextCount,
+          now,
+        );
+        this.broadcast({
+          type: "generating_quiz",
+          isGenerating: true,
+          topic: nextTopic,
+          questionCount: nextCount,
+          serverTime: now,
+        });
+        quizParams = { topic: nextTopic, count: nextCount, gameType: "quiz" };
+        return true;
+      }
+
+      this.ctx.storage.sql.exec(
+        `UPDATE room_meta
+         SET game_type = ?1, quiz_topic = ?2, question_count = ?3
+         WHERE id = 1`,
+        nextGameType,
+        nextTopic,
+        nextCount,
+      );
+      await this.transitionToCountdown(now);
+      return false;
+    });
+
+    if (!canProceed || !quizParams) {
+      return;
+    }
+
+    const params: { topic: string; count: number } = quizParams;
+    const result = await generateQuizQuestions(
+      params.topic,
+      params.count,
+      this.env,
+    );
+
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const now = Date.now();
+      const meta = this.getRoomMeta();
+      if (!meta || meta.phase !== "lobby") {
+        return;
+      }
+
+      if (!result.ok) {
+        this.ctx.storage.sql.exec(
+          "UPDATE room_meta SET is_generating = 0, last_activity_at = ?1 WHERE id = 1",
+          now,
+        );
+        this.broadcast({
+          type: "generating_quiz",
+          isGenerating: false,
+          topic: meta.quiz_topic,
+          questionCount: meta.question_count,
+          serverTime: now,
+        });
+        this.broadcast({
+          type: "error",
+          code: "QUIZ_GENERATION_FAILED",
+          message: result.error,
+          serverTime: now,
+        });
+        await this.scheduleNextAlarm();
+        return;
+      }
+
+      const storedQuestions = result.questions.slice(0, params.count);
+      const actualCount = storedQuestions.length;
+
+      this.ctx.storage.sql.exec("DELETE FROM questions");
+      for (let i = 0; i < storedQuestions.length; i++) {
+        const q = storedQuestions[i];
+        this.ctx.storage.sql.exec(
+          `INSERT INTO questions (idx, expression, options_json, correct_answer)
+           VALUES (?1, ?2, ?3, ?4)`,
+          i,
+          q.expression,
+          JSON.stringify(q.options),
+          q.answer,
+        );
+      }
+
+      this.ctx.storage.sql.exec(
+        `UPDATE room_meta
+         SET is_generating = 0, question_count = ?1, last_activity_at = ?2
+         WHERE id = 1`,
+        actualCount,
+        now,
+      );
+
+      this.broadcast({
+        type: "generating_quiz",
+        isGenerating: false,
+        topic: meta.quiz_topic,
+        questionCount: actualCount,
+        serverTime: now,
+      });
+
+      await this.transitionToCountdown(now);
+    });
+  }
+
+  private async transitionToCountdown(
+    now: number,
+    options?: { nextSeed?: number; nextRematchCount?: number },
+  ): Promise<void> {
+    const meta = this.getRoomMeta();
+    if (!meta) {
+      return;
+    }
+
+    const gameType = meta.game_type as GameType;
+    const startedAt = now + COUNTDOWN_MS;
+    const endsAt = startedAt + MODE_DURATION_MS[gameType];
+    const seed = options?.nextSeed ?? meta.seed;
+    const rematchCount = options?.nextRematchCount ?? meta.rematch_count;
+
+    this.ctx.storage.sql.exec(
+      `UPDATE players
+       SET score = 0,
+           streak = 0,
+           pull_count = 0,
+           questions_answered = 0,
+           question_index = 0,
+           last_answer_at = 0,
+           rematch_state = 'none'`,
+    );
+
+    this.ctx.storage.sql.exec(
+      `UPDATE room_meta
+       SET phase = 'countdown',
+           seed = ?1,
+           rematch_count = ?2,
+           started_at = ?3,
+           ends_at = ?4,
+           last_activity_at = ?5,
+           stats_persisted = 0,
+           is_generating = 0,
+           winner_id = NULL,
+           tied = 0,
+           end_reason = NULL,
+           final_scores_json = NULL
+       WHERE id = 1`,
+      seed,
+      rematchCount,
+      startedAt,
+      endsAt,
+      now,
+    );
+
+    await this.scheduleNextAlarm();
+
+    this.broadcast({
+      type: "game_starting",
+      gameType,
+      quizTopic: meta.quiz_topic,
+      questionCount: meta.question_count,
+      rematchCount,
+      startedAt,
+      endsAt,
+      serverTime: now,
+    });
+  }
+
+  private async handleAnswer(
+    ws: WebSocket,
+    meta: RoomMetaRow,
+    player: PlayerRow,
+    msg: Extract<DuelClientMessage, { type: "answer" }>,
+    now: number,
+  ): Promise<void> {
+    if (meta.phase !== "playing") {
+      this.sendError(ws, "NOT_PLAYING", "Match is not currently playing", now);
+      return;
+    }
+
+    if (meta.started_at === null || now < meta.started_at) {
+      this.sendError(
+        ws,
+        "MATCH_NOT_STARTED",
+        "Match countdown has not finished",
+        now,
+      );
+      return;
+    }
+
+    if (meta.ends_at !== null && now > meta.ends_at + ANSWER_GRACE_MS) {
+      this.sendError(ws, "TIME_EXPIRED", "Match time has expired", now);
+      return;
+    }
+
+    if (
+      typeof msg.questionIndex !== "number" ||
+      !Number.isInteger(msg.questionIndex) ||
+      msg.questionIndex !== player.question_index
+    ) {
+      this.sendError(
+        ws,
+        "INVALID_QUESTION_INDEX",
+        "Unexpected questionIndex",
+        now,
+      );
+      return;
+    }
+
+    if (now - player.last_answer_at < ANSWER_RATE_LIMIT_MS) {
+      this.sendError(
+        ws,
+        "RATE_LIMITED",
+        "Answers submitted too quickly",
+        now,
+      );
+      return;
+    }
+
+    if (
+      meta.game_type === "quiz" &&
+      player.questions_answered >= meta.question_count
+    ) {
+      this.sendError(
+        ws,
+        "QUIZ_ALREADY_FINISHED",
+        "All quiz questions have already been answered",
+        now,
+      );
+      return;
+    }
+
+    let correctAnswer: number | string;
+    let isCorrect: boolean;
+
+    if (meta.game_type === "quiz") {
+      const rows = this.ctx.storage.sql
+        .exec<Pick<QuizQuestionRow, "correct_answer">>(
+          "SELECT correct_answer FROM questions WHERE idx = ?1",
+          msg.questionIndex,
+        )
+        .toArray();
+      const row = rows[0];
+      if (!row) {
+        this.sendError(
+          ws,
+          "QUESTION_NOT_FOUND",
+          "Question not found",
+          now,
+        );
+        return;
+      }
+      correctAnswer = row.correct_answer;
+      isCorrect =
+        typeof msg.selectedOption === "string" &&
+        msg.selectedOption === correctAnswer;
+    } else {
+      const q = generateQuestion(msg.questionIndex, meta.seed);
+      correctAnswer = q.answer;
+      isCorrect =
+        typeof msg.selectedOption === "number" &&
+        msg.selectedOption === q.answer;
+    }
+
+    let newScore: number;
+    let newStreak: number;
+    let newPullCount: number;
+    let scoreDelta: number;
+
+    if (isCorrect) {
+      const multiplier =
+        player.streak >= 5 ? 3 : player.streak >= 3 ? 2 : 1;
+      scoreDelta = 10 * multiplier;
+      newScore = player.score + scoreDelta;
+      newStreak = player.streak + 1;
+      newPullCount =
+        meta.game_type === "tug" ? player.pull_count + 1 : player.pull_count;
+    } else {
+      newScore = Math.max(0, player.score - 3);
+      scoreDelta = newScore - player.score;
+      newStreak = 0;
+      newPullCount =
+        meta.game_type === "tug"
+          ? Math.max(-15, player.pull_count - 1)
+          : player.pull_count;
+    }
+
+    const newQuestionsAnswered = player.questions_answered + 1;
+    const newQuestionIndex = player.question_index + 1;
+
+    this.ctx.storage.sql.exec(
+      `UPDATE players
+       SET score = ?1,
+           streak = ?2,
+           pull_count = ?3,
+           questions_answered = ?4,
+           question_index = ?5,
+           last_answer_at = ?6
+       WHERE profile_id = ?7`,
+      newScore,
+      newStreak,
+      newPullCount,
+      newQuestionsAnswered,
+      newQuestionIndex,
+      now,
+      player.profile_id,
+    );
+
+    this.ctx.storage.sql.exec(
+      "UPDATE room_meta SET last_activity_at = ?1 WHERE id = 1",
+      now,
+    );
+
+    this.send(ws, {
+      type: "answer_result",
+      questionIndex: msg.questionIndex,
+      correct: isCorrect,
+      correctAnswer,
+      scoreDelta,
+      score: newScore,
+      streak: newStreak,
+      pullCount: newPullCount,
+      questionsAnswered: newQuestionsAnswered,
+      serverTime: now,
+    });
+
+    const updatedPlayers = this.getPlayers();
+    const netRopePosition = this.computeNetRopePosition(updatedPlayers);
+
+    this.broadcast({
+      type: "score_update",
+      players: updatedPlayers.map((p) => ({
+        profileId: p.profile_id,
+        score: p.score,
+        streak: p.streak,
+        pullCount: p.pull_count,
+        questionsAnswered: p.questions_answered,
+      })),
+      netRopePosition,
+      serverTime: now,
+    });
+
+    if (
+      meta.game_type === "tug" &&
+      Math.abs(netRopePosition) >= TUG_WIN_THRESHOLD
+    ) {
+      const host = updatedPlayers.find((p) => p.is_host === 1);
+      const guest = updatedPlayers.find((p) => p.is_host === 0);
+      const forcedWinnerId =
+        netRopePosition >= TUG_WIN_THRESHOLD
+          ? (host?.profile_id ?? player.profile_id)
+          : (guest?.profile_id ?? player.profile_id);
+      await this.finishMatch({
+        reason: "tug_win",
+        now,
+        forcedWinnerId,
+      });
+      return;
+    }
+
+    if (meta.game_type === "quiz") {
+      const allFinished =
+        updatedPlayers.length > 0 &&
+        updatedPlayers.every(
+          (p) => p.questions_answered >= meta.question_count,
+        );
+      if (allFinished) {
+        await this.finishMatch({
+          reason: "quiz_complete",
+          now,
+        });
+        return;
+      }
+    }
+
+    const updatedMeta = this.getRoomMeta()!;
+    const nextQuestion = this.buildQuestionPayload(
+      updatedMeta,
+      newQuestionIndex,
+    );
+    if (nextQuestion) {
+      this.send(ws, {
+        type: "question",
+        question: nextQuestion,
+        serverTime: now,
+      });
+    }
+  }
+
+  private async handleRematchRequest(
+    ws: WebSocket,
+    profileId: string,
+    msg: Extract<DuelClientMessage, { type: "rematch_request" }>,
+  ): Promise<void> {
+    let shouldGenerateQuiz: {
+      topic: string;
+      count: number;
+      nextSeed: number;
+      nextRematchCount: number;
+    } | null = null;
+
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const now = Date.now();
+      const meta = this.getRoomMeta();
+      const player = this.getPlayer(profileId);
+
+      if (!meta || !player) {
+        this.sendError(ws, "ROOM_NOT_FOUND", "Room state does not exist", now);
+        return;
+      }
+      if (meta.phase !== "finished") {
+        this.sendError(
+          ws,
+          "INVALID_PHASE",
+          "Rematch can only be requested after match finishes",
+          now,
+        );
+        return;
+      }
+      if (meta.is_generating === 1) {
+        this.sendError(
+          ws,
+          "GENERATING_QUIZ",
+          "Rematch quiz is already generating",
+          now,
+        );
+        return;
+      }
+
+      if (
+        typeof msg.tzOffsetMinutes === "number" &&
+        Number.isFinite(msg.tzOffsetMinutes)
+      ) {
+        this.ctx.storage.sql.exec(
+          "UPDATE players SET tz_offset_minutes = ?1 WHERE profile_id = ?2",
+          clampTzOffsetMinutes(msg.tzOffsetMinutes),
+          profileId,
+        );
+      }
+
+      this.ctx.storage.sql.exec(
+        "UPDATE players SET rematch_state = 'requested' WHERE profile_id = ?1",
+        profileId,
+      );
+
+      const updatedPlayers = this.getPlayers();
+      this.broadcast({
+        type: "rematch_state",
+        players: updatedPlayers.map((p) => ({
+          profileId: p.profile_id,
+          rematchState: p.rematch_state as RematchState,
+        })),
+        serverTime: now,
+      });
+
+      const bothRequested =
+        updatedPlayers.length >= 2 &&
+        updatedPlayers.every((p) => p.rematch_state === "requested");
+
+      if (!bothRequested) {
+        return;
+      }
+
+      const nextSeed = (meta.seed + REMATCH_SEED_PRIME) % SEED_MODULUS;
+      const nextRematchCount = meta.rematch_count + 1;
+
+      if (meta.game_type === "quiz") {
+        this.ctx.storage.sql.exec(
+          "UPDATE room_meta SET is_generating = 1 WHERE id = 1",
+        );
+        this.broadcast({
+          type: "generating_quiz",
+          isGenerating: true,
+          topic: meta.quiz_topic,
+          questionCount: meta.question_count,
+          serverTime: now,
+        });
+        shouldGenerateQuiz = {
+          topic: meta.quiz_topic,
+          count: meta.question_count,
+          nextSeed,
+          nextRematchCount,
+        };
+        return;
+      }
+
+      await this.transitionToCountdown(now, {
+        nextSeed,
+        nextRematchCount,
+      });
+    });
+
+    if (!shouldGenerateQuiz) {
+      return;
+    }
+
+    const rematchQuiz: {
+      topic: string;
+      count: number;
+      nextSeed: number;
+      nextRematchCount: number;
+    } = shouldGenerateQuiz;
+
+    const result = await generateQuizQuestions(
+      rematchQuiz.topic,
+      rematchQuiz.count,
+      this.env,
+    );
+
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const now = Date.now();
+      const meta = this.getRoomMeta();
+      if (!meta || meta.phase !== "finished") {
+        return;
+      }
+
+      if (!result.ok) {
+        this.ctx.storage.sql.exec(
+          "UPDATE room_meta SET is_generating = 0 WHERE id = 1",
+        );
+        this.ctx.storage.sql.exec(
+          "UPDATE players SET rematch_state = 'none'",
+        );
+        const players = this.getPlayers();
+        this.broadcast({
+          type: "generating_quiz",
+          isGenerating: false,
+          topic: meta.quiz_topic,
+          questionCount: meta.question_count,
+          serverTime: now,
+        });
+        this.broadcast({
+          type: "rematch_state",
+          players: players.map((p) => ({
+            profileId: p.profile_id,
+            rematchState: p.rematch_state as RematchState,
+          })),
+          serverTime: now,
+        });
+        this.broadcast({
+          type: "error",
+          code: "QUIZ_GENERATION_FAILED",
+          message: result.error,
+          serverTime: now,
+        });
+        return;
+      }
+
+      const storedQuestions = result.questions.slice(0, rematchQuiz.count);
+      const actualCount = storedQuestions.length;
+
+      this.ctx.storage.sql.exec("DELETE FROM questions");
+      for (let i = 0; i < storedQuestions.length; i++) {
+        const q = storedQuestions[i];
+        this.ctx.storage.sql.exec(
+          `INSERT INTO questions (idx, expression, options_json, correct_answer)
+           VALUES (?1, ?2, ?3, ?4)`,
+          i,
+          q.expression,
+          JSON.stringify(q.options),
+          q.answer,
+        );
+      }
+
+      this.ctx.storage.sql.exec(
+        "UPDATE room_meta SET is_generating = 0, question_count = ?1 WHERE id = 1",
+        actualCount,
+      );
+
+      this.broadcast({
+        type: "generating_quiz",
+        isGenerating: false,
+        topic: meta.quiz_topic,
+        questionCount: actualCount,
+        serverTime: now,
+      });
+
+      await this.transitionToCountdown(now, {
+        nextSeed: rematchQuiz.nextSeed,
+        nextRematchCount: rematchQuiz.nextRematchCount,
+      });
+    });
+  }
+
+  private handleRematchDecline(
+    ws: WebSocket,
+    meta: RoomMetaRow,
+    player: PlayerRow,
+    now: number,
+  ): void {
+    if (meta.phase !== "finished") {
+      this.sendError(
+        ws,
+        "INVALID_PHASE",
+        "Rematch can only be declined after match finishes",
+        now,
+      );
+      return;
+    }
+    if (meta.is_generating === 1) {
+      this.sendError(
+        ws,
+        "GENERATING_QUIZ",
+        "Rematch quiz is already generating",
+        now,
+      );
+      return;
+    }
+
+    this.ctx.storage.sql.exec(
+      "UPDATE players SET rematch_state = 'declined' WHERE profile_id = ?1",
+      player.profile_id,
+    );
+
+    const updatedPlayers = this.getPlayers();
+    this.broadcast({
+      type: "rematch_state",
+      players: updatedPlayers.map((p) => ({
+        profileId: p.profile_id,
+        rematchState: p.rematch_state as RematchState,
+      })),
+      serverTime: now,
+    });
+  }
+
+  private async finishMatch(params: {
+    reason: MatchEndReason;
+    now: number;
+    forcedWinnerId?: string | null;
+  }): Promise<void> {
+    const meta = this.getRoomMeta();
+    if (!meta || meta.phase === "finished") {
+      return;
+    }
+
+    const { reason, now, forcedWinnerId } = params;
+    const players = this.getPlayers();
+    const netRopePosition = this.computeNetRopePosition(players);
+
+    let winnerId: string | null = null;
+    let tied = false;
+
+    if (forcedWinnerId !== undefined) {
+      winnerId = forcedWinnerId;
+      tied = forcedWinnerId === null;
+    } else if (reason === "tug_win") {
+      const host = players.find((p) => p.is_host === 1);
+      const guest = players.find((p) => p.is_host === 0);
+      if (netRopePosition >= TUG_WIN_THRESHOLD && host) {
+        winnerId = host.profile_id;
+      } else if (netRopePosition <= -TUG_WIN_THRESHOLD && guest) {
+        winnerId = guest.profile_id;
+      } else {
+        tied = true;
+      }
+    } else if (players.length === 1) {
+      winnerId = players[0].profile_id;
+      tied = false;
+    } else if (players.length >= 2) {
+      const [p1, p2] = players;
+      if (meta.game_type === "tug" && netRopePosition !== 0) {
+        const host = players.find((p) => p.is_host === 1);
+        const guest = players.find((p) => p.is_host === 0);
+        if (netRopePosition > 0 && host) {
+          winnerId = host.profile_id;
+        } else if (netRopePosition < 0 && guest) {
+          winnerId = guest.profile_id;
+        }
+      } else if (p1.score > p2.score) {
+        winnerId = p1.profile_id;
+      } else if (p2.score > p1.score) {
+        winnerId = p2.profile_id;
+      } else {
+        winnerId = null;
+        tied = true;
+      }
+    }
+
+    const bothDisconnectedForfeit =
+      reason === "forfeit" &&
+      players.length > 0 &&
+      players.every((p) => p.connected === 0);
+
+    const shouldPersistD1 =
+      meta.stats_persisted === 0 &&
+      players.length === 2 &&
+      !bothDisconnectedForfeit;
+
+    // Mark stats_persisted immediately inside blockConcurrencyWhile to ensure idempotency
+    if (meta.stats_persisted === 0) {
+      this.ctx.storage.sql.exec(
+        "UPDATE room_meta SET stats_persisted = 1 WHERE id = 1",
+      );
+    }
+
+    const finalScores: Record<string, FinalPlayerScore> = {};
+
+    if (shouldPersistD1) {
+      const [p1, p2] = players;
+      const existingRowsById = new Map<string, D1ProfileStatsRow>();
+
+      try {
+        const d1Result = await this.env.DB.prepare(
+          `SELECT id, wins, losses, streak_count, streak_days
+           FROM profiles
+           WHERE id IN (?1, ?2)`,
+        )
+          .bind(p1.profile_id, p2.profile_id)
+          .all<D1ProfileStatsRow>();
+
+        for (const row of d1Result.results ?? []) {
+          existingRowsById.set(row.id, row);
+        }
+      } catch (err) {
+        console.error("Failed to fetch profiles from D1:", err);
+      }
+
+      const statements: D1PreparedStatement[] = [];
+
+      for (const p of players) {
+        const existing = existingRowsById.get(p.profile_id);
+        const computed = computeUpdatedPlayerStats({
+          won: !tied && winnerId === p.profile_id,
+          tied,
+          currentWins: existing?.wins ?? 0,
+          currentLosses: existing?.losses ?? 0,
+          currentStreakCount: existing?.streak_count ?? 0,
+          currentStreakDays: existing?.streak_days ?? "",
+          nowMs: now,
+          tzOffsetMinutes: p.tz_offset_minutes,
+        });
+
+        finalScores[p.profile_id] = {
+          profileId: p.profile_id,
+          name: p.name,
+          avatarColor: p.avatar_color,
+          isHost: p.is_host === 1,
+          score: p.score,
+          pullCount: p.pull_count,
+          questionsAnswered: p.questions_answered,
+          wins: computed.wins,
+          losses: computed.losses,
+          streakCount: computed.streakCount,
+          streakDays: computed.streakDays,
+          streakUpdated: computed.streakUpdated,
+        };
+
+        if (existing) {
+          statements.push(
+            this.env.DB.prepare(
+              `UPDATE profiles
+               SET wins = ?1,
+                   losses = ?2,
+                   streak_count = ?3,
+                   last_game_played_at = ?4,
+                   streak_days = ?5
+               WHERE id = ?6`,
+            ).bind(
+              computed.wins,
+              computed.losses,
+              computed.streakCount,
+              computed.lastGamePlayedAt,
+              computed.streakDays,
+              p.profile_id,
+            ),
+          );
+        }
+      }
+
+      const hostPlayer = players.find((p) => p.is_host === 1) ?? players[0];
+      const guestPlayer =
+        players.find((p) => p.profile_id !== hostPlayer.profile_id) ??
+        players[1];
+
+      statements.push(
+        this.env.DB.prepare(
+          `INSERT INTO matches (
+            id, room_id, game_type, player1_id, player2_id,
+            winner_id, p1_score, p2_score, reason, finished_at
+          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`,
+        ).bind(
+          crypto.randomUUID(),
+          meta.room_id,
+          meta.game_type,
+          hostPlayer.profile_id,
+          guestPlayer.profile_id,
+          winnerId,
+          hostPlayer.score,
+          guestPlayer.score,
+          reason,
+          now,
+        ),
+      );
+
+      if (statements.length > 0) {
+        try {
+          await this.env.DB.batch(statements);
+        } catch (err) {
+          console.error("Failed to batch persist match stats to D1:", err);
+        }
+      }
+    } else {
+      for (const p of players) {
+        finalScores[p.profile_id] = {
+          profileId: p.profile_id,
+          name: p.name,
+          avatarColor: p.avatar_color,
+          isHost: p.is_host === 1,
+          score: p.score,
+          pullCount: p.pull_count,
+          questionsAnswered: p.questions_answered,
+          wins: 0,
+          losses: 0,
+          streakCount: 0,
+          streakDays: "",
+          streakUpdated: false,
+        };
+      }
+    }
+
+    this.ctx.storage.sql.exec(
+      `UPDATE room_meta
+       SET phase = 'finished',
+           last_activity_at = ?1,
+           winner_id = ?2,
+           tied = ?3,
+           end_reason = ?4,
+           final_scores_json = ?5
+       WHERE id = 1`,
+      now,
+      winnerId,
+      tied ? 1 : 0,
+      reason,
+      JSON.stringify(finalScores),
+    );
+
+    this.broadcast({
+      type: "match_end",
+      winnerId,
+      tied,
+      reason,
+      finalScores,
+      netRopePosition,
+      rematchCount: meta.rematch_count,
+      serverTime: now,
+    });
+
+    await this.scheduleNextAlarm();
+  }
+
+  async webSocketClose(
+    ws: WebSocket,
+    _code: number,
+    _reason: string,
+    _wasClean: boolean,
+  ): Promise<void> {
+    await this.handleSocketDisconnect(ws);
+  }
+
+  async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
+    await this.handleSocketDisconnect(ws);
+  }
+
+  private async handleSocketDisconnect(ws: WebSocket): Promise<void> {
+    const attachment = ws.deserializeAttachment() as SocketAttachment | null;
+    if (!attachment?.profileId) {
+      return;
+    }
+
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const remaining = this.ctx
+        .getWebSockets(attachment.profileId)
+        .filter((s) => s !== ws);
+      if (remaining.length > 0) {
+        // Newer socket already replaced this one
+        return;
+      }
+
+      const meta = this.getRoomMeta();
+      const player = this.getPlayer(attachment.profileId);
+      if (!meta || !player) {
+        return;
+      }
+
+      const now = Date.now();
+      const trackAbandon =
+        meta.phase === "countdown" || meta.phase === "playing";
+      const disconnectedAt = trackAbandon ? now : null;
+
+      this.ctx.storage.sql.exec(
+        "UPDATE players SET connected = 0, disconnected_at = ?1 WHERE profile_id = ?2",
+        disconnectedAt,
+        attachment.profileId,
+      );
+
+      if (meta.phase === "lobby") {
+        this.ctx.storage.sql.exec(
+          "UPDATE room_meta SET last_activity_at = ?1 WHERE id = 1",
+          now,
+        );
+      }
+
+      const updatedPlayers = this.getPlayers();
+      this.broadcast(
+        {
+          type: "player_presence",
+          profileId: attachment.profileId,
+          connected: false,
+          disconnectedAt,
+          players: updatedPlayers.map((p) => this.toPlayerSnapshot(p)),
+          serverTime: now,
+        },
+        ws,
+      );
+
+      await this.scheduleNextAlarm();
+    });
+  }
+
+  async alarm(): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(async () => {
+      this.ensureSchema();
+      const meta = this.getRoomMeta();
+      if (!meta) {
+        return;
+      }
+
+      const now = Date.now();
+      const effectiveNow =
+        meta.next_alarm_at !== null ? Math.max(now, meta.next_alarm_at) : now;
+
+      if (meta.phase === "countdown") {
+        const players = this.getPlayers();
+        const abandoned = players.filter(
+          (p) =>
+            p.connected === 0 &&
+            p.disconnected_at !== null &&
+            effectiveNow >= p.disconnected_at + ABANDON_TIMEOUT_MS,
+        );
+
+        if (abandoned.length > 0) {
+          const connectedPlayer = players.find((p) => p.connected === 1);
+          await this.finishMatch({
+            reason: "forfeit",
+            now,
+            forcedWinnerId: connectedPlayer ? connectedPlayer.profile_id : null,
+          });
+          return;
+        }
+
+        if (meta.started_at !== null && effectiveNow >= meta.started_at) {
+          const adjustedStartedAt = Math.min(meta.started_at, now);
+          this.ctx.storage.sql.exec(
+            `UPDATE room_meta
+             SET phase = 'playing',
+                 started_at = ?1,
+                 last_activity_at = ?2
+             WHERE id = 1`,
+            adjustedStartedAt,
+            now,
+          );
+
+          const updatedMeta = this.getRoomMeta()!;
+          for (const ws of this.ctx.getWebSockets()) {
+            const attachment =
+              ws.deserializeAttachment() as SocketAttachment | null;
+            if (!attachment?.profileId) continue;
+            const player = players.find(
+              (p) => p.profile_id === attachment.profileId,
+            );
+            if (!player) continue;
+            const q = this.buildQuestionPayload(
+              updatedMeta,
+              player.question_index,
+            );
+            if (q) {
+              this.send(ws, {
+                type: "question",
+                question: q,
+                serverTime: now,
+              });
+            }
+          }
+
+          await this.scheduleNextAlarm();
+          return;
+        }
+
+        await this.scheduleNextAlarm();
+        return;
+      }
+
+      if (meta.phase === "playing") {
+        const players = this.getPlayers();
+        const abandoned = players.filter(
+          (p) =>
+            p.connected === 0 &&
+            p.disconnected_at !== null &&
+            effectiveNow >= p.disconnected_at + ABANDON_TIMEOUT_MS,
+        );
+
+        if (abandoned.length > 0) {
+          const connectedPlayer = players.find((p) => p.connected === 1);
+          await this.finishMatch({
+            reason: "forfeit",
+            now,
+            forcedWinnerId: connectedPlayer ? connectedPlayer.profile_id : null,
+          });
+          return;
+        }
+
+        if (meta.ends_at !== null && effectiveNow >= meta.ends_at) {
+          await this.finishMatch({
+            reason: "timeout",
+            now,
+          });
+          return;
+        }
+
+        await this.scheduleNextAlarm();
+        return;
+      }
+
+      if (meta.phase === "finished") {
+        if (effectiveNow >= meta.last_activity_at + FINISHED_CLEANUP_MS) {
+          await this.cleanupRoomStorage("Match expired");
+          return;
+        }
+        await this.scheduleNextAlarm();
+        return;
+      }
+
+      if (meta.phase === "lobby") {
+        if (effectiveNow >= meta.last_activity_at + LOBBY_IDLE_TIMEOUT_MS) {
+          await this.cleanupRoomStorage("Lobby timed out due to inactivity");
+          return;
+        }
+        await this.scheduleNextAlarm();
+      }
+    });
+  }
+
+  private async cleanupRoomStorage(closeReason: string): Promise<void> {
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.close(1000, closeReason);
+      } catch {
+        // Ignore close errors
+      }
+    }
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+    this.schemaReady = false;
+  }
+}

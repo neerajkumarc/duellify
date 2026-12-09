@@ -1,6 +1,7 @@
 import { View, Text, ScrollView, TextInput, TouchableOpacity, KeyboardAvoidingView, Platform, StyleSheet, Image } from "react-native";
 import Animated, { FadeInDown, FadeInUp } from "react-native-reanimated";
 import { colors, layout, spacing } from "../../constants/theme";
+import type { Profile } from "../../lib/api";
 import { CTAButton } from "../Button";
 
 interface OnboardingScreenProps {
@@ -9,12 +10,14 @@ interface OnboardingScreenProps {
   setName: (name: string) => void;
   avatarColor: string;
   setAvatarColor: (color: string) => void;
-  myProfile: any;
+  myProfile: Profile | null;
   showColorDropdown: boolean;
   setShowColorDropdown: (val: boolean) => void;
   handleSaveName: () => void;
-  setScreenState: any;
+  setScreenState: (screen: "onboarding" | "choose" | "duel-options" | "friends-list" | "leaderboard" | "streak") => void;
   isUsernameTaken?: boolean;
+  isSaving?: boolean;
+  errorMessage?: string | null;
 }
 
 export function OnboardingScreen({
@@ -29,6 +32,8 @@ export function OnboardingScreen({
   handleSaveName,
   setScreenState,
   isUsernameTaken,
+  isSaving,
+  errorMessage,
 }: OnboardingScreenProps) {
   if (!visible) return null;
 
@@ -194,6 +199,11 @@ export function OnboardingScreen({
                   ⚠️ USERNAME ALREADY TAKEN
                 </Text>
               )}
+              {!isUsernameTaken && errorMessage && (
+                <Text style={{ fontFamily: "Anton_400Regular", fontSize: 11, color: colors.wrong, marginTop: 6, textTransform: "uppercase" }}>
+                  ⚠️ {errorMessage}
+                </Text>
+              )}
             </View>
 
             {/* Right Column: Color Dropdown Select */}
@@ -286,9 +296,9 @@ export function OnboardingScreen({
         {/* Action Buttons */}
         <View style={{ gap: spacing.md }}>
           <CTAButton
-            label="SAVE CHANGES 💾"
+            label={isSaving ? "SAVING..." : "SAVE CHANGES 💾"}
             color="green"
-            disabled={!name.trim() || isUsernameTaken}
+            disabled={!name.trim() || name.trim().length < 2 || isUsernameTaken || isSaving}
             onPress={handleSaveName}
           />
           <CTAButton

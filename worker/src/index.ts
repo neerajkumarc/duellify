@@ -1,0 +1,218 @@
+import { extractBearerToken, verifyToken } from "./auth";
+import type { Env } from "./env";
+import { handleFriendsRoute } from "./routes/friends";
+import { handleLeaderboardRoute } from "./routes/leaderboard";
+import { handleProfilesRoute } from "./routes/profiles";
+import { handleQuizRoute } from "./routes/quiz";
+import { handleRoomsRoute } from "./routes/rooms";
+import { buildCorsHeaders, errorResponse, jsonResponse } from "./utils/http";
+
+export { DuelRoom } from "./durable-objects/DuelRoom";
+export { MatchmakerDO } from "./durable-objects/MatchmakerDO";
+export { PresenceHubDO } from "./durable-objects/PresenceHubDO";
+
+function withCors(
+  response: Response,
+  request: Request,
+  env: Env,
+): Response {
+  const headers = new Headers(response.headers);
+  const corsHeaders = buildCorsHeaders(request, env);
+  corsHeaders.forEach((value, key) => {
+    headers.set(key, value);
+  });
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+async function routeApiRequest(
+  request: Request,
+  env: Env,
+  url: URL,
+): Promise<Response> {
+  if (request.method === "GET" && url.pathname === "/api/health") {
+    try {
+      await env.DB.prepare("SELECT 1").first();
+      return jsonResponse({ ok: true, db: true }, 200);
+    } catch {
+      return jsonResponse({ ok: false, db: false }, 500);
+    }
+  }
+
+  const handlers = [
+    handleProfilesRoute,
+    handleLeaderboardRoute,
+    handleRoomsRoute,
+    handleFriendsRoute,
+    handleQuizRoute,
+  ];
+
+  for (const handler of handlers) {
+    const response = await handler(request, env, url);
+    if (response) {
+      return response;
+    }
+  }
+
+  return errorResponse("Not found", 404);
+}
+
+interface VerifiedWsProfile {
+  id: string;
+  name: string;
+  avatar_color: string;
+}
+
+async function authenticateWebSocket(
+  request: Request,
+  env: Env,
+  url: URL,
+): Promise<{ profile: VerifiedWsProfile } | { response: Response }> {
+  if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+    return { response: errorResponse("Expected Upgrade: websocket", 426) };
+  }
+
+  if (!env.AUTH_SECRET) {
+    return { response: errorResponse("Unauthorized", 401) };
+  }
+
+  const queryToken = url.searchParams.get("token")?.trim() || null;
+  const token = queryToken || extractBearerToken(request);
+  if (!token) {
+    return { response: errorResponse("Unauthorized", 401) };
+  }
+
+  const payload = await verifyToken(token, env.AUTH_SECRET);
+  if (!payload) {
+    return { response: errorResponse("Unauthorized", 401) };
+  }
+
+  const profile = await env.DB.prepare(
+    "SELECT id, name, avatar_color FROM profiles WHERE id = ?1",
+  )
+    .bind(payload.sub)
+    .first<VerifiedWsProfile>();
+
+  if (!profile) {
+    return { response: errorResponse("Unauthorized", 401) };
+  }
+
+  return { profile };
+}
+
+function buildForwardedWsRequest(
+  request: Request,
+  profile: VerifiedWsProfile,
+  roomId?: string,
+): Request {
+  const headers = new Headers(request.headers);
+  for (const key of Array.from(headers.keys())) {
+    const lower = key.toLowerCase();
+    if (lower.startsWith("x-profile-") || lower === "x-room-id") {
+      headers.delete(key);
+    }
+  }
+  headers.set("X-Profile-Id", profile.id);
+  headers.set("X-Profile-Name", profile.name);
+  headers.set("X-Profile-Color", profile.avatar_color);
+  if (roomId) {
+    headers.set("X-Room-Id", roomId);
+  }
+  return new Request(request.url, {
+    method: request.method,
+    headers,
+  });
+}
+
+async function routeWebSocketRequest(
+  request: Request,
+  env: Env,
+  url: URL,
+): Promise<Response> {
+  if (url.pathname === "/ws/presence") {
+    if (request.method !== "GET") {
+      return errorResponse("Method not allowed", 405);
+    }
+    const auth = await authenticateWebSocket(request, env, url);
+    if ("response" in auth) {
+      return auth.response;
+    }
+    const id = env.PRESENCE_HUB.idFromName("global");
+    const stub = env.PRESENCE_HUB.get(id);
+    return stub.fetch(buildForwardedWsRequest(request, auth.profile));
+  }
+
+  const roomMatch = url.pathname.match(/^\/ws\/room\/([^/]+)$/);
+  if (roomMatch) {
+    if (request.method !== "GET") {
+      return errorResponse("Method not allowed", 405);
+    }
+    let decodedRoomId: string;
+    try {
+      decodedRoomId = decodeURIComponent(roomMatch[1]).trim().toUpperCase();
+    } catch {
+      return errorResponse("Invalid room ID", 400);
+    }
+    if (!decodedRoomId) {
+      return errorResponse("Invalid room ID", 400);
+    }
+
+    const auth = await authenticateWebSocket(request, env, url);
+    if ("response" in auth) {
+      return auth.response;
+    }
+
+    const id = env.DUEL_ROOM.idFromName(decodedRoomId);
+    const stub = env.DUEL_ROOM.get(id);
+    return stub.fetch(
+      buildForwardedWsRequest(request, auth.profile, decodedRoomId),
+    );
+  }
+
+  return errorResponse("Not found", 404);
+}
+
+export default {
+  async fetch(
+    request: Request,
+    env: Env,
+    _ctx: ExecutionContext,
+  ): Promise<Response> {
+    const url = new URL(request.url);
+    const isApi = url.pathname === "/api" || url.pathname.startsWith("/api/");
+    const isWs = url.pathname === "/ws" || url.pathname.startsWith("/ws/");
+
+    if (request.method === "OPTIONS") {
+      return new Response(null, {
+        status: 204,
+        headers: buildCorsHeaders(request, env),
+      });
+    }
+
+    if (isApi) {
+      try {
+        const response = await routeApiRequest(request, env, url);
+        return withCors(response, request, env);
+      } catch (err) {
+        console.error("Unhandled API error:", err);
+        return withCors(errorResponse("Internal server error", 500), request, env);
+      }
+    }
+
+    if (isWs) {
+      try {
+        return await routeWebSocketRequest(request, env, url);
+      } catch (err) {
+        console.error("Unhandled WebSocket error:", err);
+        return errorResponse("Internal server error", 500);
+      }
+    }
+
+    return env.ASSETS
+      ? env.ASSETS.fetch(request)
+      : errorResponse("Not found", 404);
+  },
+};

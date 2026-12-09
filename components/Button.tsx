@@ -23,7 +23,7 @@ export function AnswerButton({ label, state = 'default', onPress, disabled }: An
 
   const getBackgroundColor = () => {
     switch (state) {
-      case 'selected': return colors.purple;
+      case 'selected': return colors.black;
       case 'correct': return colors.green;
       case 'wrong': return colors.wrong;
       case 'disabled': return colors.offwhite;
@@ -32,7 +32,7 @@ export function AnswerButton({ label, state = 'default', onPress, disabled }: An
   };
 
   const getTextColor = () => {
-    if (state === 'wrong') return colors.white;
+    if (state === 'wrong' || state === 'selected') return colors.white;
     return colors.black;
   };
 

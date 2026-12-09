@@ -43,5 +43,7 @@ app-example
 
 
 .env
+.dev.vars
+.wrangler/
 
 /google-services.json

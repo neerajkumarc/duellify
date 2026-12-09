@@ -1,0 +1,308 @@
+import type { Env } from "../env";
+import { errorResponse, jsonResponse, parseJsonBody } from "../utils/http";
+
+export interface QuizQuestion {
+  expression: string;
+  options: string[];
+  answer: string;
+}
+
+const DEEPSEEK_API_URL = "https://api.deepseek.com/chat/completions";
+const REQUEST_TIMEOUT_MS = 20_000;
+
+function stripMarkdownFences(text: string): string {
+  const trimmed = text.trim();
+  const fenceMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return fenceMatch ? fenceMatch[1].trim() : trimmed;
+}
+
+function validateQuizQuestions(raw: unknown): QuizQuestion[] | null {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return null;
+  }
+
+  const validated: QuizQuestion[] = [];
+  for (const item of raw) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) {
+      return null;
+    }
+
+    const record = item as Record<string, unknown>;
+    if (typeof record.expression !== "string") {
+      return null;
+    }
+    const expression = record.expression.trim();
+    if (!expression) {
+      return null;
+    }
+
+    if (!Array.isArray(record.options) || record.options.length !== 4) {
+      return null;
+    }
+
+    const options: string[] = [];
+    for (const opt of record.options) {
+      if (typeof opt !== "string") {
+        return null;
+      }
+      const trimmedOpt = opt.trim();
+      if (!trimmedOpt) {
+        return null;
+      }
+      options.push(trimmedOpt);
+    }
+
+    if (new Set(options).size !== 4) {
+      return null;
+    }
+
+    if (typeof record.answer !== "string") {
+      return null;
+    }
+    const answer = record.answer.trim();
+    if (!answer || !options.includes(answer)) {
+      return null;
+    }
+
+    validated.push({ expression, options, answer });
+  }
+
+  return validated;
+}
+
+function buildDeepSeekPrompt(topic: string, count: number): string {
+  return [
+    `Generate ${count} engaging, accurate multiple-choice trivia/quiz questions about "${topic}".`,
+    "Return ONLY valid JSON with this exact structure:",
+    '{ "questions": [{ "expression": "Question text?", "options": ["Option A", "Option B", "Option C", "Option D"], "answer": "Option A" }] }',
+    "Rules:",
+    `- Produce exactly ${count} questions.`,
+    "- Each question must have a concise, clear non-empty `expression`.",
+    "- Each `options` array must contain exactly 4 distinct non-empty strings.",
+    "- Each `answer` must be an exact string match for one of the 4 items in its `options` array.",
+  ].join("\n");
+}
+
+export async function generateQuizQuestions(
+  topic: string,
+  count: number,
+  env: Env,
+): Promise<
+  { ok: true; questions: QuizQuestion[] } | { ok: false; error: string; status: number }
+> {
+  const trimmedTopic = typeof topic === "string" ? topic.trim() : "";
+  if (trimmedTopic.length < 1 || trimmedTopic.length > 60) {
+    return {
+      ok: false,
+      error: "Topic must be between 1 and 60 characters",
+      status: 400,
+    };
+  }
+
+  const parsedCount =
+    typeof count === "number" && Number.isFinite(count)
+      ? Math.trunc(count)
+      : 15;
+  const clampedCount = Math.min(30, Math.max(5, parsedCount));
+
+  const deepseekKey = env.DEEPSEEK_API_KEY?.trim();
+  const quizBackendUrl = env.QUIZ_BACKEND_URL?.trim();
+
+  if (deepseekKey) {
+    try {
+      const response = await fetch(DEEPSEEK_API_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${deepseekKey}`,
+        },
+        body: JSON.stringify({
+          model: "deepseek-chat",
+          response_format: { type: "json_object" },
+          temperature: 0.7,
+          messages: [
+            {
+              role: "system",
+              content:
+                "You are a quiz question generator. Always respond with strict valid JSON matching the requested schema.",
+            },
+            {
+              role: "user",
+              content: buildDeepSeekPrompt(trimmedTopic, clampedCount),
+            },
+          ],
+        }),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+
+      if (!response.ok) {
+        return {
+          ok: false,
+          error: "Quiz generation provider returned an error",
+          status: 502,
+        };
+      }
+
+      const payload = (await response.json()) as {
+        choices?: Array<{ message?: { content?: unknown } }>;
+      };
+      const rawContent = payload?.choices?.[0]?.message?.content;
+      if (typeof rawContent !== "string" || !rawContent.trim()) {
+        return {
+          ok: false,
+          error: "Empty response from quiz generation provider",
+          status: 502,
+        };
+      }
+
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(stripMarkdownFences(rawContent));
+      } catch {
+        return {
+          ok: false,
+          error: "Malformed JSON returned by quiz generation provider",
+          status: 502,
+        };
+      }
+
+      const rawQuestions =
+        parsedJson !== null &&
+        typeof parsedJson === "object" &&
+        !Array.isArray(parsedJson)
+          ? (parsedJson as { questions?: unknown }).questions
+          : null;
+
+      const questions = validateQuizQuestions(rawQuestions);
+      if (!questions) {
+        return {
+          ok: false,
+          error: "Invalid quiz questions returned by provider",
+          status: 502,
+        };
+      }
+
+      return { ok: true, questions };
+    } catch (err) {
+      if (
+        err instanceof Error &&
+        (err.name === "TimeoutError" || err.name === "AbortError")
+      ) {
+        return {
+          ok: false,
+          error: "Quiz generation timed out",
+          status: 504,
+        };
+      }
+      return {
+        ok: false,
+        error: "Failed to contact quiz generation provider",
+        status: 502,
+      };
+    }
+  }
+
+  if (quizBackendUrl) {
+    const baseUrl = quizBackendUrl.replace(/\/+$/, "");
+    try {
+      const response = await fetch(`${baseUrl}/api/v1/quiz/generate`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ topic: trimmedTopic, count: clampedCount }),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+
+      let payload: { ok?: unknown; error?: unknown; questions?: unknown } | null =
+        null;
+      try {
+        payload = (await response.json()) as {
+          ok?: unknown;
+          error?: unknown;
+          questions?: unknown;
+        };
+      } catch {
+        payload = null;
+      }
+
+      if (!response.ok) {
+        const message =
+          typeof payload?.error === "string" && payload.error.trim()
+            ? payload.error
+            : "Quiz backend returned an error";
+        const status =
+          response.status >= 400 && response.status < 600
+            ? response.status
+            : 502;
+        return { ok: false, error: message, status };
+      }
+
+      const questions = validateQuizQuestions(payload?.questions);
+      if (!questions) {
+        return {
+          ok: false,
+          error: "Invalid quiz questions returned by backend",
+          status: 502,
+        };
+      }
+
+      return { ok: true, questions };
+    } catch (err) {
+      if (
+        err instanceof Error &&
+        (err.name === "TimeoutError" || err.name === "AbortError")
+      ) {
+        return {
+          ok: false,
+          error: "Quiz generation timed out",
+          status: 504,
+        };
+      }
+      return {
+        ok: false,
+        error: "Failed to contact quiz backend",
+        status: 502,
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    error: "Quiz generation is not configured",
+    status: 503,
+  };
+}
+
+export async function handleQuizRoute(
+  request: Request,
+  env: Env,
+  url: URL,
+): Promise<Response | null> {
+  if (request.method !== "POST" || url.pathname !== "/api/v1/quiz/generate") {
+    return null;
+  }
+
+  const body = await parseJsonBody<{ topic?: unknown; count?: unknown }>(request);
+  if (!body) {
+    return errorResponse("Invalid JSON body", 400);
+  }
+
+  const topic = typeof body.topic === "string" ? body.topic : "";
+  let count = 15;
+  if (typeof body.count === "number" && Number.isFinite(body.count)) {
+    count = body.count;
+  } else if (typeof body.count === "string" && body.count.trim() !== "") {
+    const parsed = Number(body.count);
+    if (Number.isFinite(parsed)) {
+      count = parsed;
+    }
+  }
+
+  const result = await generateQuizQuestions(topic, count, env);
+  if (!result.ok) {
+    return errorResponse(result.error, result.status);
+  }
+
+  return jsonResponse({ ok: true, questions: result.questions }, 200);
+}

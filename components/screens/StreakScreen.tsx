@@ -1,12 +1,13 @@
 import { View, Text, ScrollView, TouchableOpacity, StyleSheet } from "react-native";
 import Animated, { FadeIn, FadeInDown } from "react-native-reanimated";
 import { colors, layout, spacing } from "../../constants/theme";
+import type { Profile } from "../../lib/api";
 
 interface StreakScreenProps {
   visible: boolean;
-  myProfile: any;
+  myProfile: Profile | null;
   isMobile: boolean;
-  setScreenState: any;
+  setScreenState: (screen: "onboarding" | "choose" | "duel-options" | "friends-list" | "leaderboard" | "streak") => void;
 }
 
 export function StreakScreen({

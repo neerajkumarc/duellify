@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import {
   View,
   Text,
@@ -14,8 +14,7 @@ import {
   Image,
 } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { id } from "@instantdb/react-native";
-import { CameraView, useCameraPermissions } from "expo-camera";
+import { useCameraPermissions } from "expo-camera";
 import Animated, {
   FadeIn,
   FadeInDown,
@@ -31,7 +30,30 @@ import Animated, {
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useNetInfo } from "@react-native-community/netinfo";
-import { db } from "@/lib/db";
+import {
+  ApiError,
+  acceptFriendRequest,
+  checkName,
+  claimLegacyProfile,
+  clearStoredAuthToken,
+  createProfile,
+  createRoom,
+  getFriends,
+  getLeaderboard,
+  getMyProfile,
+  getStoredSession,
+  removeFriendship,
+  searchProfiles,
+  sendFriendRequest,
+  updateMyProfile,
+  type FriendshipEntry,
+  type Profile,
+} from "@/lib/api";
+import {
+  getSharedPresenceClient,
+  type GameType,
+  type PresenceServerMessage,
+} from "@/lib/realtime";
 import { generateRandomUsername } from "@/lib/username";
 import { colors, layout, spacing } from "../constants/theme";
 import { CTAButton } from "../components/Button";
@@ -47,7 +69,10 @@ import { StreakScreen } from "../components/screens/StreakScreen";
 // Modal Components
 import { WelcomeWizardModal } from "../components/modals/WelcomeWizardModal";
 import { StreakCelebrationModal } from "../components/modals/StreakCelebrationModal";
-import { UserProfileModal } from "../components/modals/UserProfileModal";
+import {
+  UserProfileModal,
+  type UserProfileModalUser,
+} from "../components/modals/UserProfileModal";
 import { IncomingChallengeModal } from "../components/modals/IncomingChallengeModal";
 import { OutgoingChallengeModal } from "../components/modals/OutgoingChallengeModal";
 import { GameTypePromptModal } from "../components/modals/GameTypePromptModal";
@@ -84,19 +109,37 @@ export default function HomeScreen() {
 
   // Game challenge contextual states
   const [cameFromGameSelection, setCameFromGameSelection] = useState(false);
-  const [challengeTargetUser, setChallengeTargetUser] = useState<any | null>(null);
+  const [challengeTargetUser, setChallengeTargetUser] = useState<UserProfileModalUser | null>(null);
   const [showGamePromptModal, setShowGamePromptModal] = useState(false);
 
   // Social & Matchmaking States
-  const [selectedUser, setSelectedUser] = useState<any | null>(null);
+  const [selectedUser, setSelectedUser] = useState<UserProfileModalUser | null>(null);
   const [showUserModal, setShowUserModal] = useState(false);
   const [isSearchingMatch, setIsSearchingMatch] = useState(false);
-  const [myPoolId, setMyPoolId] = useState<string | null>(null);
-  const [myPoolRoomId, setMyPoolRoomId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState("");
-  const [leaderboardLimit, setLeaderboardLimit] = useState(20);
-  const [onlineLimit, setOnlineLimit] = useState(20);
+
+  // Cloudflare REST + Presence state
+  const [myProfile, setMyProfile] = useState<Profile | null>(null);
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [nameCheckAvailable, setNameCheckAvailable] = useState<boolean | null>(null);
+  const [searchResults, setSearchResults] = useState<Profile[]>([]);
+  const [isSearchingPlayers, setIsSearchingPlayers] = useState(false);
+  const [friends, setFriends] = useState<FriendshipEntry[]>([]);
+  const [incomingRequests, setIncomingRequests] = useState<FriendshipEntry[]>([]);
+  const [outgoingRequests, setOutgoingRequests] = useState<FriendshipEntry[]>([]);
+  const [lbEntries, setLbEntries] = useState<Profile[]>([]);
+  const [lbHasMore, setLbHasMore] = useState(false);
+  const [lbLoading, setLbLoading] = useState(false);
+  const [lbLoadingMore, setLbLoadingMore] = useState(false);
+  const [incomingChallenge, setIncomingChallenge] = useState<
+    Extract<PresenceServerMessage, { type: "challenge_incoming" }> | null
+  >(null);
+  const [sentChallenge, setSentChallenge] = useState<
+    Extract<PresenceServerMessage, { type: "challenge_sent" }> | null
+  >(null);
+  const [sentChallengeStatus, setSentChallengeStatus] = useState<"pending" | "declined">("pending");
   const [showStreakCelebration, setShowStreakCelebration] = useState(false);
   const [showWelcomeModal, setShowWelcomeModal] = useState(false);
   const [showColorDropdown, setShowColorDropdown] = useState(false);
@@ -105,18 +148,6 @@ export default function HomeScreen() {
   useEffect(() => {
     setIsNameEdited(false);
   }, [screenState, showWelcomeModal]);
-
-  useEffect(() => {
-    if (screenState === "leaderboard") {
-      setLeaderboardLimit(20);
-    }
-  }, [screenState]);
-
-  useEffect(() => {
-    if (screenState === "choose") {
-      setOnlineLimit(20);
-    }
-  }, [screenState]);
 
   useEffect(() => {
     const checkStreakCelebration = async () => {
@@ -156,7 +187,10 @@ export default function HomeScreen() {
   }, [name]);
 
   const processedChallenges = useRef<Record<string, boolean>>({});
-  const processedPools = useRef<Record<string, boolean>>({});
+  const lbHasMoreRef = useRef(false);
+  const lbLoadingMoreRef = useRef(false);
+  const lbOffsetRef = useRef(0);
+  const sentChallengeRef = useRef<Extract<PresenceServerMessage, { type: "challenge_sent" }> | null>(null);
 
   // Pulse animation for finding match
   const pulseScale = useSharedValue(1);
@@ -179,58 +213,72 @@ export default function HomeScreen() {
     transform: [{ scale: pulseScale.value }],
   }));
 
-  // 1. Initial Load & Auto Profile Assignment
+  const hydrateProfile = (profile: Profile) => {
+    setProfileId(profile.id);
+    setMyProfile(profile);
+    setName(profile.name);
+    setAvatarColor(profile.avatarColor);
+  };
+
+  const randomAvatarColor = () =>
+    ["green", "purple", "orange", "yellow", "blue"][
+      Math.floor(Math.random() * 5)
+    ];
+
+  const redirectToLobbyAsGuest = useCallback(() => {
+    if (!redirectRoomId) return;
+    router.replace({
+      pathname: "/lobby/[roomId]",
+      params: { roomId: redirectRoomId, isHost: "false", gameType: redirectGameType },
+    });
+  }, [redirectRoomId, redirectGameType, router]);
+
+  // 1. Initial Load & Auto Profile Assignment (REST auth, SPEC 3.3A)
   useEffect(() => {
     const loadProfile = async () => {
       try {
-        let storedProfileId = await AsyncStorage.getItem("profileId");
-        let storedName = await AsyncStorage.getItem("userName");
-        let storedColor = await AsyncStorage.getItem("avatarColor");
+        const session = await getStoredSession();
 
-        if (!storedProfileId) {
-          // New visitor: generate in-memory profile and show welcome wizard to prevent db bloat/DDOS bloating
-          const tempProfileId = id();
-          const tempName = generateRandomUsername();
-          const colorsList = ["green", "purple", "orange", "yellow", "blue"];
-          const tempColor = colorsList[Math.floor(Math.random() * colorsList.length)];
-
-          setProfileId(tempProfileId);
-          setName(tempName);
-          setAvatarColor(tempColor);
-          setShowWelcomeModal(true);
-        } else {
-          // Existing user: sync heartbeat normally
-          if (!storedName) {
-            storedName = generateRandomUsername();
-            await AsyncStorage.setItem("userName", storedName);
-          }
-          if (!storedColor) {
-            const colorsList = ["green", "purple", "orange", "yellow", "blue"];
-            storedColor = colorsList[Math.floor(Math.random() * colorsList.length)];
-            await AsyncStorage.setItem("avatarColor", storedColor);
-          }
-
-          setProfileId(storedProfileId);
-          setName(storedName);
-          setAvatarColor(storedColor);
-
-          // Sync to database
-          db.transact([
-            db.tx.profiles[storedProfileId].update({
-              name: storedName,
-              lastActiveAt: Date.now(),
-              status: "idle",
-              avatarColor: storedColor,
-            }),
-          ]);
-
-          if (redirectRoomId) {
-            router.replace({
-              pathname: "/lobby/[roomId]",
-              params: { roomId: redirectRoomId, isHost: "false", gameType: redirectGameType },
-            });
+        if (session.authToken) {
+          try {
+            hydrateProfile(await getMyProfile());
+            redirectToLobbyAsGuest();
+            return;
+          } catch (err) {
+            const status = err instanceof ApiError ? err.status : null;
+            if (status === 401 || status === 404) {
+              await clearStoredAuthToken();
+            } else if (session.profileId) {
+              // Offline / transient failure: stay usable with the stored identity.
+              setProfileId(session.profileId);
+              setName(session.userName || generateRandomUsername());
+              setAvatarColor(session.avatarColor || randomAvatarColor());
+              redirectToLobbyAsGuest();
+              return;
+            }
           }
         }
+
+        if (session.profileId && !session.authToken) {
+          // Upgrading user from the InstantDB build: claim the migrated profile
+          // (only succeeds when the Worker has ALLOW_LEGACY_CLAIM=true).
+          try {
+            const { profile } = await claimLegacyProfile(session.profileId);
+            hydrateProfile(profile);
+            redirectToLobbyAsGuest();
+            return;
+          } catch {
+            // Claim disabled or profile not migrated: fall through to onboarding.
+          }
+        }
+
+        // New visitor: generate in-memory defaults and show the welcome wizard
+        // to prevent db bloat/DDoS bloating. Nothing is persisted server-side
+        // until the wizard is confirmed (POST /api/profiles).
+        setProfileId("");
+        setName(generateRandomUsername());
+        setAvatarColor(randomAvatarColor());
+        setShowWelcomeModal(true);
       } catch (err) {
         console.error("Error loading profile", err);
       } finally {
@@ -238,308 +286,276 @@ export default function HomeScreen() {
       }
     };
     loadProfile();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 2. Active Heartbeat (Every 10 seconds updates status & active timestamp)
-  useEffect(() => {
-    if (!profileId || showWelcomeModal) return;
+  // 2. Online roster via PresenceClient WebSocket (zero polling, zero DB heartbeat)
+  const [onlineProfiles, setOnlineProfiles] = useState<
+    { id: string; name: string; avatarColor: string; status: "idle" | "in-lobby" | "in-game"; connectedAt?: number }[]
+  >([]);
 
-    // First heartbeat on mount
-    db.transact([
-      db.tx.profiles[profileId].update({
-        lastActiveAt: Date.now(),
-        status: screenState === "choose" ? "idle" : "idle", // we will refine status tracking in lobby/duel
-      }),
-    ]);
-
-    const interval = setInterval(() => {
-      db.transact([
-        db.tx.profiles[profileId].update({
-          lastActiveAt: Date.now(),
-        }),
-      ]);
-    }, 10000);
-
-    return () => clearInterval(interval);
-  }, [profileId, showWelcomeModal, screenState]);
-
-  // 3. Database Queries: Online Profiles (Optimized: Updates DB subscription once every 60 seconds to avoid unnecessary reconnects)
-  const [onlineThreshold, setOnlineThreshold] = useState(() => Date.now() - 120000);
-
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setOnlineThreshold(Date.now() - 120000);
-    }, 60000);
-    return () => clearInterval(interval);
-  }, []);
-
-  const { data: onlineData } = db.useQuery({
-    profiles: {
-      $: {
-        where: {
-          lastActiveAt: { $gt: onlineThreshold },
-        },
-        order: { lastActiveAt: "desc" },
-        limit: onlineLimit,
-      },
-    },
-  });
-
-  // Local ticker to check online status (lastActiveAt > now - 25000) every 5 seconds in memory, with zero network calls
-  const [tickerNow, setTickerNow] = useState(Date.now());
-
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setTickerNow(Date.now());
-    }, 5000);
-    return () => clearInterval(interval);
-  }, []);
-
-  const [onlineProfiles, setOnlineProfiles] = useState<any[]>([]);
-
-  useEffect(() => {
-    if (onlineData?.profiles) {
-      setOnlineProfiles(
-        onlineData.profiles.filter(
-          (p: any) => p.id !== profileId && p.lastActiveAt > tickerNow - 25000
-        )
-      );
+  const refreshFriends = useCallback(async () => {
+    try {
+      const data = await getFriends();
+      setFriends(data.friends);
+      setIncomingRequests(data.incomingRequests);
+      setOutgoingRequests(data.outgoingRequests);
+    } catch (err) {
+      console.error("Error loading friends", err);
     }
-  }, [onlineData, profileId, tickerNow]);
+  }, []);
 
-  // 4. Database Queries: Friendships (Sent and Received)
-  const { data: friendshipData } = db.useQuery(
-    profileId
-      ? {
-        profiles: {
-          $: {
-            where: { id: profileId },
-          },
-          sentFriendships: {
-            receiver: {},
-          },
-          receivedFriendships: {
-            sender: {},
-          },
-        },
-      }
-      : null
-  );
+  useEffect(() => {
+    if (profileId) {
+      void refreshFriends();
+    }
+  }, [profileId, screenState, refreshFriends]);
 
-  const myProfile = friendshipData?.profiles?.[0];
-  const sentFriendships = myProfile?.sentFriendships || [];
-  const receivedFriendships = myProfile?.receivedFriendships || [];
-  const pendingCount = receivedFriendships.filter((f: any) => f.status === "pending").length;
+  const pendingCount = incomingRequests.filter((f) => f.status === "pending").length;
 
-  // 4c. Active query to check username uniqueness reactively (debounced to avoid heavy database query churn)
+  // 3. Username uniqueness check (debounced REST call, server excludes self)
   const nameToCheck = debouncedName.trim();
-  const { data: nameCheckData } = db.useQuery(
-    nameToCheck.length >= 3
-      ? {
-          profiles: {
-            $: {
-              where: { name: { $ilike: nameToCheck } },
-            },
-          },
-        }
-      : null
-  );
+
+  useEffect(() => {
+    if (nameToCheck.length < 3) {
+      setNameCheckAvailable(null);
+      return;
+    }
+    let cancelled = false;
+    checkName(nameToCheck, myProfile?.id)
+      .then((res) => {
+        if (!cancelled) setNameCheckAvailable(res.available);
+      })
+      .catch(() => {
+        if (!cancelled) setNameCheckAvailable(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [debouncedName, nameToCheck, myProfile?.id]);
 
   const isUsernameTaken = !!(
     isNameEdited &&
     nameToCheck.length >= 3 &&
     name.trim().toLowerCase() === nameToCheck.toLowerCase() &&
     name.trim().toLowerCase() !== myProfile?.name?.trim().toLowerCase() &&
-    nameCheckData?.profiles &&
-    nameCheckData.profiles.some(
-      (p) => p.name.toLowerCase() === nameToCheck.toLowerCase() && p.id !== profileId
-    )
+    nameCheckAvailable === false
   );
 
-  // 4b. Initialize wins/losses to 0 if not present to ensure profile is indexed for leaderboard
+  // 4. Player search (debounced REST call; server requires >= 2 chars)
   useEffect(() => {
-    if (myProfile && profileId) {
-      if (myProfile.wins === undefined || myProfile.losses === undefined) {
-        db.transact([
-          db.tx.profiles[profileId].update({
-            wins: myProfile.wins ?? 0,
-            losses: myProfile.losses ?? 0,
-          }),
-        ]);
-      }
+    const q = debouncedSearchQuery.trim();
+    if (q.length < 2) {
+      setSearchResults([]);
+      setIsSearchingPlayers(false);
+      return;
     }
-  }, [myProfile, profileId]);
-
-  // 5. Database Queries: Challenges Listener (Incoming & Outgoing)
-  const { data: challengeData } = db.useQuery(
-    profileId
-      ? {
-        profiles: {
-          $: {
-            where: { id: profileId },
-          },
-          receivedChallenges: {
-            challenger: {},
-            $: {
-              where: { status: "pending" },
-            },
-          },
-          sentChallenges: {
-            challenged: {},
-            $: {
-              order: { createdAt: "desc" },
-            },
-          },
-        },
-      }
-      : null
-  );
-
-  const incomingChallenge = challengeData?.profiles?.[0]?.receivedChallenges?.[0];
-  const activeSentChallenge = challengeData?.profiles?.[0]?.sentChallenges?.[0];
-  const isRecentSentChallenge = activeSentChallenge && (Date.now() - activeSentChallenge.createdAt < 120000);
-
-  // Search profiles query
-  const { data: searchProfilesData } = db.useQuery(
-    debouncedSearchQuery.trim()
-      ? {
-        profiles: {
-          $: {
-            where: {
-              name: { $ilike: `%${debouncedSearchQuery.trim()}%` },
-            },
-            limit: 20,
-          },
-        },
-      }
-      : null
-  );
-
-  const searchResults = (searchProfilesData?.profiles || []).filter(
-    (p: any) => p.id !== profileId
-  );
-
-  // 5b. Database Queries: Leaderboard (Reactive top players ordered by wins, with pagination)
-  const { data: leaderboardData } = db.useQuery(
-    screenState === "leaderboard"
-      ? {
-        profiles: {
-          $: {
-            where: {
-              or: [
-                { wins: { $gt: 0 } },
-                { losses: { $gt: 0 } }
-              ]
-            },
-            order: { wins: "desc" },
-            limit: leaderboardLimit,
-          },
-        },
-      }
-      : null
-  );
-
-  // 6. Handle Outgoing Challenge Status Changes
-  useEffect(() => {
-    if (activeSentChallenge && activeSentChallenge.status === "accepted") {
-      if (processedChallenges.current[activeSentChallenge.id]) return;
-      processedChallenges.current[activeSentChallenge.id] = true;
-
-      router.push({
-        pathname: "/lobby/[roomId]",
-        params: { roomId: activeSentChallenge.roomId, isHost: "true", gameType: activeSentChallenge.gameType || "math" },
+    let cancelled = false;
+    setIsSearchingPlayers(true);
+    searchProfiles(q, 20)
+      .then((results) => {
+        if (!cancelled) {
+          setSearchResults(results.filter((p) => p.id !== profileId));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setSearchResults([]);
+      })
+      .finally(() => {
+        if (!cancelled) setIsSearchingPlayers(false);
       });
-      // Delete challenge record to clear the link
-      db.transact([db.tx.challenges[activeSentChallenge.id].delete()]);
-    }
-  }, [activeSentChallenge, router]);
+    return () => {
+      cancelled = true;
+    };
+  }, [debouncedSearchQuery, profileId]);
 
-  // 7. Handle My Matchmaking Pool Status Changes
-  const { data: myPoolData } = db.useQuery(
-    myPoolId
-      ? {
-        matchmakingPool: {
-          guest: {},
-          $: {
-            where: { id: myPoolId },
-          },
-        },
-      }
-      : null
-  );
-
-  const myPool = myPoolData?.matchmakingPool?.[0];
-
-  // 7b. Query for all waiting matchmaking pools reactively to support imperative quick match
-  const { data: allPoolsData } = db.useQuery({
-    matchmakingPool: {
-      host: {},
-      $: {
-        where: {
-          status: "waiting",
-        },
-      },
-    },
-  });
-
+  // 5. Leaderboard (paginated REST fetch on screen entry + infinite scroll)
   useEffect(() => {
-    if (myPool && myPool.status === "matched" && myPool.guest && myPoolRoomId) {
-      if (processedPools.current[myPool.id]) return;
-      processedPools.current[myPool.id] = true;
-
-      setIsSearchingMatch(false);
-      const roomId = myPoolRoomId;
-      setMyPoolId(null);
-      setMyPoolRoomId(null);
-
-      router.push({
-        pathname: "/lobby/[roomId]",
-        params: { roomId, isHost: "true", autoStart: "true", gameType: selectedGame },
+    if (screenState !== "leaderboard") return;
+    let cancelled = false;
+    setLbLoading(true);
+    getLeaderboard(20, 0)
+      .then((res) => {
+        if (cancelled) return;
+        lbOffsetRef.current = res.entries.length;
+        setLbEntries(res.entries);
+        setLbHasMore(res.hasMore);
+        lbHasMoreRef.current = res.hasMore;
+      })
+      .catch((err) => {
+        if (!cancelled) console.error("Error loading leaderboard", err);
+      })
+      .finally(() => {
+        if (!cancelled) setLbLoading(false);
       });
+    return () => {
+      cancelled = true;
+    };
+  }, [screenState]);
+
+  const handleLoadMoreLeaderboard = useCallback(() => {
+    if (!lbHasMoreRef.current || lbLoadingMoreRef.current) return;
+    lbLoadingMoreRef.current = true;
+    setLbLoadingMore(true);
+    getLeaderboard(20, lbOffsetRef.current)
+      .then((res) => {
+        lbOffsetRef.current += res.entries.length;
+        setLbEntries((prev) => [...prev, ...res.entries]);
+        setLbHasMore(res.hasMore);
+        lbHasMoreRef.current = res.hasMore;
+      })
+      .catch((err) => console.error("Error loading leaderboard", err))
+      .finally(() => {
+        lbLoadingMoreRef.current = false;
+        setLbLoadingMore(false);
+      });
+  }, []);
+
+  // 6. PresenceClient wiring: roster, direct challenges, and quick match.
+  // The shared client stays connected across lobby/duel navigation; this
+  // screen only needs its listeners while it is mounted.
+  useEffect(() => {
+    if (!myProfile) return;
+
+    const presence = getSharedPresenceClient();
+    void presence.connect();
+    presence.setStatus("idle");
+
+    const unsubscribers = [
+      presence.onRoster((players) => {
+        setOnlineProfiles(
+          players
+            .filter((p) => p.profileId !== myProfile.id)
+            .map((p) => ({
+              id: p.profileId,
+              name: p.name,
+              avatarColor: p.avatarColor,
+              status: p.status,
+              connectedAt: p.connectedAt,
+            }))
+        );
+      }),
+      presence.onChallengeIncoming((msg) => {
+        setIncomingChallenge(msg);
+      }),
+      presence.onChallengeSent((msg) => {
+        setSentChallenge(msg);
+        setSentChallengeStatus("pending");
+      }),
+      presence.onChallengeAccepted((msg) => {
+        if (processedChallenges.current[msg.challengeId]) return;
+        processedChallenges.current[msg.challengeId] = true;
+        setSentChallenge(null);
+        setIncomingChallenge(null);
+        setIsSearchingMatch(false);
+        router.push({
+          pathname: "/lobby/[roomId]",
+          params: {
+            roomId: msg.roomId,
+            isHost: String(msg.isHost),
+            gameType: msg.gameType,
+          },
+        });
+      }),
+      presence.onChallengeDeclined((msg) => {
+        if (sentChallengeRef.current?.challengeId === msg.challengeId) {
+          setSentChallengeStatus("declined");
+        }
+      }),
+      presence.onChallengeCancelled((msg) => {
+        setIncomingChallenge((current) =>
+          current?.challengeId === msg.challengeId ? null : current
+        );
+      }),
+      presence.onQuickMatchWaiting(() => {
+        setIsSearchingMatch(true);
+      }),
+      presence.onQuickMatchFound((msg) => {
+        setIsSearchingMatch(false);
+        router.push({
+          pathname: "/lobby/[roomId]",
+          params: {
+            roomId: msg.roomId,
+            isHost: String(msg.isHost),
+            autoStart: "true",
+            gameType: msg.gameType,
+          },
+        });
+      }),
+      presence.onQuickMatchCancelled(() => {
+        setIsSearchingMatch(false);
+      }),
+      presence.onError((msg) => {
+        if (msg.code === "PLAYER_OFFLINE" || msg.code === "CHALLENGE_NOT_FOUND") {
+          alert(msg.message);
+        } else if (msg.code === "MATCHMAKER_ERROR") {
+          setIsSearchingMatch(false);
+          alert(msg.message);
+        }
+      }),
+    ];
+
+    return () => {
+      unsubscribers.forEach((unsubscribe) => unsubscribe());
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [myProfile?.id]);
+
+  sentChallengeRef.current = sentChallenge;
+
+  // Enrich a selected user with live presence status (when available) so the
+  // profile modal can enable/disable challenges accurately.
+  const handleSelectedUser = (user: any) => {
+    if (!user) {
+      setSelectedUser(null);
+      return;
     }
-  }, [myPool, myPoolRoomId, router, selectedGame]);
+    const online = onlineProfiles.find((p) => p.id === user.id);
+    setSelectedUser({
+      id: user.id,
+      name: user.name,
+      avatarColor: user.avatarColor,
+      wins: user.wins,
+      losses: user.losses,
+      status: online?.status ?? user.status ?? "offline",
+    });
+  };
+
+  const profileErrorMessage = (err: unknown, fallback: string) =>
+    err instanceof ApiError ? err.message : fallback;
 
   // Profile Save (editing username and avatar color)
   const handleSaveName = async () => {
     if (!name.trim()) return;
+    setIsSavingProfile(true);
+    setProfileError(null);
     try {
-      await AsyncStorage.setItem("userName", name.trim());
-      await AsyncStorage.setItem("avatarColor", avatarColor);
-      if (profileId) {
-        db.transact([
-          db.tx.profiles[profileId].update({
-            name: name.trim(),
-            avatarColor: avatarColor,
-          }),
-        ]);
-      }
+      const updated = myProfile
+        ? await updateMyProfile({ name: name.trim(), avatarColor })
+        : (await createProfile({ name: name.trim(), avatarColor })).profile;
+      hydrateProfile(updated);
       setScreenState("choose");
       setIsNameEdited(false);
     } catch (err) {
       console.error(err);
+      setProfileError(profileErrorMessage(err, "Could not save profile. Try again."));
+    } finally {
+      setIsSavingProfile(false);
     }
   };
 
-
-
-  // Welcome profile confirmation
+  // Welcome profile confirmation: creates the profile in D1 and persists the
+  // server-issued auth token (createProfile handles AsyncStorage).
   const handleCreateProfile = async () => {
-    if (!name.trim() || !profileId) return;
+    if (!name.trim()) return;
+    setIsSavingProfile(true);
+    setProfileError(null);
     try {
-      await AsyncStorage.setItem("profileId", profileId);
-      await AsyncStorage.setItem("userName", name.trim());
-      await AsyncStorage.setItem("avatarColor", avatarColor);
-
-      // Create profile in database atomically
-      db.transact([
-        db.tx.profiles[profileId].update({
-          name: name.trim(),
-          lastActiveAt: Date.now(),
-          status: "idle",
-          avatarColor: avatarColor,
-        }),
-      ]);
-
+      const { profile } = await createProfile({
+        name: name.trim(),
+        avatarColor,
+      });
+      hydrateProfile(profile);
       setShowWelcomeModal(false);
       setIsNameEdited(false);
 
@@ -551,15 +567,23 @@ export default function HomeScreen() {
       }
     } catch (err) {
       console.error("Error creating profile", err);
+      setProfileError(profileErrorMessage(err, "Could not create profile. Try again."));
+    } finally {
+      setIsSavingProfile(false);
     }
   };
 
-  const handleCreateRoom = () => {
-    const roomId = id().slice(0, 8);
-    router.push({
-      pathname: "/lobby/[roomId]",
-      params: { roomId, isHost: "true", gameType: selectedGame },
-    });
+  const handleCreateRoom = async () => {
+    try {
+      const { roomId } = await createRoom();
+      router.push({
+        pathname: "/lobby/[roomId]",
+        params: { roomId, isHost: "true", gameType: selectedGame },
+      });
+    } catch (err) {
+      console.error(err);
+      alert(profileErrorMessage(err, "Could not create a room. Try again."));
+    }
   };
 
   const handleJoinRoom = () => {
@@ -593,126 +617,69 @@ export default function HomeScreen() {
     }
   };
 
-  // Matchmaking (Quick Match) Logic
-  const handleQuickMatch = async () => {
+  // Matchmaking (Quick Match) via PresenceHubDO -> MatchmakerDO.
+  // Navigation happens in the onQuickMatchFound listener above.
+  const handleQuickMatch = () => {
     if (selectedGame === "quiz") return;
     setIsSearchingMatch(true);
-    try {
-      // Find waiting pool host !== us
-      const pools = allPoolsData?.matchmakingPool || [];
-
-      const activePools = pools.filter(
-        (p: any) => p.host?.id !== profileId && p.createdAt > Date.now() - 25000 && p.gameType === selectedGame
-      );
-
-      if (activePools.length > 0) {
-        // Join the oldest available waiting pool
-        const matchPool = activePools[0];
-        db.transact([
-          db.tx.matchmakingPool[matchPool.id]
-            .update({ status: "matched" })
-            .link({ guest: profileId }),
-        ]);
-
-        setIsSearchingMatch(false);
-        router.push({
-          pathname: "/lobby/[roomId]",
-          params: { roomId: matchPool.roomId, isHost: "false", autoStart: "true", gameType: selectedGame },
-        });
-      } else {
-        // Create matching pool and wait
-        const newPoolId = id();
-        const newRoomId = id().slice(0, 8);
-
-        db.transact([
-          db.tx.matchmakingPool[newPoolId].create({
-            status: "waiting",
-            roomId: newRoomId,
-            createdAt: Date.now(),
-            gameType: selectedGame,
-          })
-            .link({ host: profileId }),
-        ]);
-
-        setMyPoolId(newPoolId);
-        setMyPoolRoomId(newRoomId);
-      }
-    } catch (err) {
-      console.error(err);
-      setIsSearchingMatch(false);
-    }
+    getSharedPresenceClient().joinQuickMatch(selectedGame as "math" | "tug");
   };
 
   const handleCancelSearch = () => {
-    if (myPoolId) {
-      db.transact([db.tx.matchmakingPool[myPoolId].delete()]);
-    }
-    setMyPoolId(null);
-    setMyPoolRoomId(null);
+    getSharedPresenceClient().cancelQuickMatch();
     setIsSearchingMatch(false);
   };
 
-  // Friendship Actions
+  // Friendship Actions (REST)
   const getFriendship = (userId: string) => {
-    const sent = sentFriendships.find((f: any) => f.receiver?.id === userId);
-    if (sent) return { id: sent.id, status: sent.status, type: "sent" };
+    const accepted = friends.find((f) => f.profile.id === userId);
+    if (accepted) return { id: accepted.id, status: accepted.status, type: "received" };
 
-    const received = receivedFriendships.find((f: any) => f.sender?.id === userId);
+    const received = incomingRequests.find((f) => f.profile.id === userId);
     if (received) return { id: received.id, status: received.status, type: "received" };
+
+    const sent = outgoingRequests.find((f) => f.profile.id === userId);
+    if (sent) return { id: sent.id, status: sent.status, type: "sent" };
 
     return null;
   };
 
-  const handleFriendAction = (targetUser: any) => {
+  const handleFriendAction = async (targetUser: { id: string }) => {
     const friendState = getFriendship(targetUser.id);
-
-    if (!friendState) {
-      // Send friend request
-      const fId = id();
-      db.transact([
-        db.tx.friendships[fId]
-          .create({ status: "pending", createdAt: Date.now() })
-          .link({ sender: profileId })
-          .link({ receiver: targetUser.id }),
-      ]);
-    } else if (friendState.status === "pending" && friendState.type === "received") {
-      // Accept friend request
-      db.transact([
-        db.tx.friendships[friendState.id].update({ status: "accepted" }),
-      ]);
-    } else {
-      // Remove friend / cancel request
-      db.transact([db.tx.friendships[friendState.id].delete()]);
+    try {
+      if (!friendState) {
+        await sendFriendRequest(targetUser.id);
+      } else if (friendState.status === "pending" && friendState.type === "received") {
+        await acceptFriendRequest(friendState.id);
+      } else {
+        await removeFriendship(friendState.id);
+      }
+      await refreshFriends();
+    } catch (err) {
+      console.error(err);
+      alert(profileErrorMessage(err, "Could not update friendship. Try again."));
     }
   };
 
-  const handleDeclineFriendRequest = (targetUser: any) => {
+  const handleDeclineFriendRequest = async (targetUser: { id: string }) => {
     const friendState = getFriendship(targetUser.id);
-    if (friendState) {
-      db.transact([db.tx.friendships[friendState.id].delete()]);
+    if (!friendState) return;
+    try {
+      await removeFriendship(friendState.id);
+      await refreshFriends();
+    } catch (err) {
+      console.error(err);
+      alert(profileErrorMessage(err, "Could not decline request. Try again."));
     }
   };
 
-  // Challenge Action execution helper
-  const executeChallenge = (targetUser: any, gameType: "math" | "tug" | "quiz") => {
+  // Challenge Action execution helper: the PresenceHubDO routes the challenge
+  // and generates the roomId on accept (answers to onChallengeAccepted).
+  const executeChallenge = (targetUser: { id: string }, gameType: GameType) => {
     setShowUserModal(false);
     setShowGamePromptModal(false);
     setChallengeTargetUser(null);
-
-    const challengeRoomId = id().slice(0, 8);
-    const cId = id();
-
-    db.transact([
-      db.tx.challenges[cId]
-        .create({
-          status: "pending",
-          roomId: challengeRoomId,
-          createdAt: Date.now(),
-          gameType: gameType,
-        })
-        .link({ challenger: profileId })
-        .link({ challenged: targetUser.id }),
-    ]);
+    getSharedPresenceClient().sendChallenge(targetUser.id, gameType);
   };
 
   // Challenge Action
@@ -725,56 +692,43 @@ export default function HomeScreen() {
     }
   };
 
-  // Accept Challenge
+  // Accept Challenge (navigation happens on the challenge_accepted event,
+  // which the hub sends to both players with the generated roomId)
   const handleAcceptChallenge = () => {
     if (!incomingChallenge) return;
-
-    db.transact([
-      db.tx.challenges[incomingChallenge.id].update({ status: "accepted" }),
-      db.tx.profiles[profileId].update({ status: "in-lobby" }),
-    ]);
-
-    router.push({
-      pathname: "/lobby/[roomId]",
-      params: { roomId: incomingChallenge.roomId, isHost: "false", gameType: incomingChallenge.gameType || "math" },
+    const challenge = incomingChallenge;
+    setIncomingChallenge(null);
+    getSharedPresenceClient().respondChallenge({
+      challengeId: challenge.challengeId,
+      fromProfileId: challenge.fromProfileId,
+      accept: true,
+      gameType: challenge.gameType,
     });
   };
 
   // Decline Challenge
   const handleDeclineChallenge = () => {
     if (!incomingChallenge) return;
-    db.transact([
-      db.tx.challenges[incomingChallenge.id].update({ status: "declined" }),
-    ]);
+    const challenge = incomingChallenge;
+    setIncomingChallenge(null);
+    getSharedPresenceClient().respondChallenge({
+      challengeId: challenge.challengeId,
+      fromProfileId: challenge.fromProfileId,
+      accept: false,
+      gameType: challenge.gameType,
+    });
   };
 
   // Dismiss/Cancel Outgoing Challenge
   const handleDismissSentChallenge = () => {
-    if (activeSentChallenge) {
-      db.transact([db.tx.challenges[activeSentChallenge.id].delete()]);
+    if (sentChallenge && sentChallengeStatus === "pending") {
+      getSharedPresenceClient().cancelChallenge({
+        challengeId: sentChallenge.challengeId,
+        toProfileId: sentChallenge.toProfileId,
+      });
     }
-  };
-
-  const getStatusColor = (status?: string) => {
-    switch (status) {
-      case "in-game":
-        return colors.orange;
-      case "in-lobby":
-        return colors.yellow;
-      default:
-        return colors.green;
-    }
-  };
-
-  const getStatusLabel = (status?: string) => {
-    switch (status) {
-      case "in-game":
-        return "⚔️ IN GAME";
-      case "in-lobby":
-        return "⏳ IN LOBBY";
-      default:
-        return "🟢 READY";
-    }
+    setSentChallenge(null);
+    setSentChallengeStatus("pending");
   };
 
   if (!isLoaded) {
@@ -810,6 +764,8 @@ export default function HomeScreen() {
         handleSaveName={handleSaveName}
         setScreenState={setScreenState}
         isUsernameTaken={isUsernameTaken}
+        isSaving={isSavingProfile}
+        errorMessage={profileError}
       />
 
       <ChooseScreen
@@ -819,11 +775,8 @@ export default function HomeScreen() {
         myProfile={myProfile}
         pendingCount={pendingCount}
         onlineProfiles={onlineProfiles}
-        onlineData={onlineData}
-        onlineLimit={onlineLimit}
-        setOnlineLimit={setOnlineLimit}
         setSelectedGame={setSelectedGame}
-        setSelectedUser={setSelectedUser}
+        setSelectedUser={handleSelectedUser}
         setShowUserModal={setShowUserModal}
         setScreenState={setScreenState}
         setCameFromGameSelection={setCameFromGameSelection}
@@ -850,25 +803,28 @@ export default function HomeScreen() {
         setSearchQuery={setSearchQuery}
         debouncedSearchQuery={debouncedSearchQuery}
         searchResults={searchResults}
+        isSearching={isSearchingPlayers}
         getFriendship={getFriendship}
         handleFriendAction={handleFriendAction}
         handleDeclineFriendRequest={handleDeclineFriendRequest}
         handleChallengeUser={handleChallengeUser}
-        setSelectedUser={setSelectedUser}
+        setSelectedUser={handleSelectedUser}
         setShowUserModal={setShowUserModal}
         setScreenState={setScreenState}
-        sentFriendships={sentFriendships}
-        receivedFriendships={receivedFriendships}
+        friends={friends}
+        incomingRequests={incomingRequests}
       />
 
       <LeaderboardScreen
         visible={screenState === "leaderboard"}
-        leaderboardData={leaderboardData}
-        leaderboardLimit={leaderboardLimit}
-        setLeaderboardLimit={setLeaderboardLimit}
+        entries={lbEntries}
+        hasMore={lbHasMore}
+        isLoading={lbLoading}
+        isLoadingMore={lbLoadingMore}
+        onLoadMore={handleLoadMoreLeaderboard}
         profileId={profileId}
         myProfile={myProfile}
-        setSelectedUser={setSelectedUser}
+        setSelectedUser={handleSelectedUser}
         setShowUserModal={setShowUserModal}
         handleChallengeUser={handleChallengeUser}
         setScreenState={setScreenState}
@@ -911,25 +867,27 @@ export default function HomeScreen() {
       />
 
       <IncomingChallengeModal
-        visible={!!(incomingChallenge && incomingChallenge.challenger)}
-        challengerName={incomingChallenge?.challenger?.name || ""}
+        visible={!!incomingChallenge}
+        challengerName={incomingChallenge?.fromName || ""}
         gameType={incomingChallenge?.gameType}
         onAccept={handleAcceptChallenge}
         onDecline={handleDeclineChallenge}
       />
 
       <OutgoingChallengeModal
-        visible={!!(isRecentSentChallenge && activeSentChallenge && (activeSentChallenge.status === "pending" || activeSentChallenge.status === "declined"))}
-        status={activeSentChallenge?.status}
-        challengedName={activeSentChallenge?.challenged?.name || ""}
-        gameType={activeSentChallenge?.gameType}
+        visible={!!sentChallenge}
+        status={sentChallengeStatus}
+        challengedName={sentChallenge?.toName || ""}
+        gameType={sentChallenge?.gameType}
         onDismiss={handleDismissSentChallenge}
       />
 
       <GameTypePromptModal
         visible={showGamePromptModal && challengeTargetUser !== null}
         targetUser={challengeTargetUser}
-        onSelectGame={(gameType) => executeChallenge(challengeTargetUser, gameType)}
+        onSelectGame={(gameType) => {
+          if (challengeTargetUser) executeChallenge(challengeTargetUser, gameType);
+        }}
         onClose={() => {
           setShowGamePromptModal(false);
           setChallengeTargetUser(null);

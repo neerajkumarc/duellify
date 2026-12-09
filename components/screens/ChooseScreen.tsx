@@ -1,23 +1,30 @@
 import { useState } from "react";
-import { View, Text, ScrollView, TouchableOpacity, Image, StyleSheet, ActivityIndicator } from "react-native";
+import { View, Text, ScrollView, TouchableOpacity, Image, StyleSheet } from "react-native";
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, layout, spacing } from "../../constants/theme";
+import type { Profile } from "../../lib/api";
+import type { PresenceStatus } from "../../lib/realtime";
+
+export interface OnlineProfileItem {
+  id: string;
+  name: string;
+  avatarColor: string;
+  status: PresenceStatus;
+  connectedAt?: number;
+}
 
 interface ChooseScreenProps {
   visible: boolean;
   name: string;
   avatarColor: string;
-  myProfile: any;
+  myProfile: Profile | null;
   pendingCount: number;
-  onlineProfiles: any[];
-  onlineData: any;
-  onlineLimit: number;
-  setOnlineLimit: (updater: number | ((prev: number) => number)) => void;
+  onlineProfiles: OnlineProfileItem[];
   setSelectedGame: (game: "math" | "tug" | "quiz") => void;
-  setSelectedUser: (user: any) => void;
+  setSelectedUser: (user: OnlineProfileItem) => void;
   setShowUserModal: (val: boolean) => void;
-  setScreenState: any;
+  setScreenState: (screen: "onboarding" | "choose" | "duel-options" | "friends-list" | "leaderboard" | "streak") => void;
   setCameFromGameSelection: (val: boolean) => void;
 }
 
@@ -28,9 +35,6 @@ export function ChooseScreen({
   myProfile,
   pendingCount,
   onlineProfiles,
-  onlineData,
-  onlineLimit,
-  setOnlineLimit,
   setSelectedGame,
   setSelectedUser,
   setShowUserModal,
@@ -148,18 +152,6 @@ export function ChooseScreen({
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.storiesScroll}
-          scrollEventThrottle={400}
-          onScroll={({ nativeEvent }) => {
-            const { layoutMeasurement, contentOffset, contentSize } = nativeEvent;
-            const paddingToRight = 100;
-            const isCloseToRight = layoutMeasurement.width + contentOffset.x >= contentSize.width - paddingToRight;
-            if (isCloseToRight) {
-              const currentCount = onlineData?.profiles?.length || 0;
-              if (currentCount >= onlineLimit) {
-                setOnlineLimit((prev) => prev + 20);
-              }
-            }
-          }}
         >
           {/* Me (First Story) */}
           <TouchableOpacity
@@ -184,7 +176,7 @@ export function ChooseScreen({
               <Text style={styles.noPlayersStoryText}>WAITING FOR PLAYERS... ⏳</Text>
             </View>
           ) : (
-            onlineProfiles.map((p: any) => (
+            onlineProfiles.map((p) => (
               <TouchableOpacity
                 key={p.id}
                 onPress={() => {
@@ -204,16 +196,6 @@ export function ChooseScreen({
                 </Text>
               </TouchableOpacity>
             ))
-          )}
-
-          {/* Horizontal Scroll Loader Indicator */}
-          {onlineData?.profiles && onlineData.profiles.length >= onlineLimit && (
-            <View style={{ justifyContent: "center", alignItems: "center", paddingHorizontal: spacing.md }}>
-              <ActivityIndicator size="small" color={colors.green} />
-              <Text style={{ fontFamily: "Anton_400Regular", color: colors.white + "50", fontSize: 10, marginTop: 4 }}>
-                MORE
-              </Text>
-            </View>
           )}
         </ScrollView>
       </View>

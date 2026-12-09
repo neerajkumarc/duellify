@@ -1,0 +1,46 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "duellify",
+  "main": "worker/src/index.ts",
+  "compatibility_date": "2025-04-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/ws/*"],
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "duellify-db",
+      "database_id": "c83ca788-cd02-4296-967a-fe1c2da6f6d0",
+      "migrations_dir": "worker/migrations"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "DUEL_ROOM",
+        "class_name": "DuelRoom"
+      },
+      {
+        "name": "PRESENCE_HUB",
+        "class_name": "PresenceHubDO"
+      },
+      {
+        "name": "MATCHMAKER",
+        "class_name": "MatchmakerDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["DuelRoom", "PresenceHubDO", "MatchmakerDO"]
+    }
+  ],
+  "vars": {
+    "CORS_ORIGIN": "*",
+    "ALLOW_LEGACY_CLAIM": "false"
+  }
+}
