@@ -1,6 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
-import { errorResponse, jsonResponse, parseJsonBody } from "../utils/http";
+import {
+  errorResponse,
+  generateRoomCode,
+  jsonResponse,
+  parseJsonBody,
+} from "../utils/http";
 
 export type QuickMatchGameType = "math" | "tug";
 
@@ -35,18 +40,6 @@ export interface LeaveQueueResult {
 }
 
 const QUEUE_TTL_MS = 25_000;
-const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-const ROOM_CODE_LENGTH = 8;
-
-function generateRoomCode(): string {
-  const bytes = new Uint8Array(ROOM_CODE_LENGTH);
-  crypto.getRandomValues(bytes);
-  let code = "";
-  for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
-    code += ROOM_CODE_ALPHABET[bytes[i] % ROOM_CODE_ALPHABET.length];
-  }
-  return code;
-}
 
 function isQuickMatchGameType(value: unknown): value is QuickMatchGameType {
   return value === "math" || value === "tug";

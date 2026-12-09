@@ -1,6 +1,6 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
-export const STORAGE_KEYS = {
+const STORAGE_KEYS = {
   authToken: "authToken",
   profileId: "profileId",
   userName: "userName",
@@ -35,24 +35,18 @@ export interface FriendshipEntry {
   profile: FriendSummary;
 }
 
-export interface FriendsListResponse {
+interface FriendsListResponse {
   friends: FriendshipEntry[];
   incomingRequests: FriendshipEntry[];
   outgoingRequests: FriendshipEntry[];
 }
 
-export interface LeaderboardResponse {
+interface LeaderboardResponse {
   entries: Profile[];
   hasMore: boolean;
 }
 
-export interface QuizQuestion {
-  expression: string;
-  options: string[];
-  answer: string;
-}
-
-export interface StoredSession {
+interface StoredSession {
   authToken: string | null;
   profileId: string | null;
   userName: string | null;
@@ -71,7 +65,7 @@ export class ApiError extends Error {
   }
 }
 
-export function getApiBaseUrl(): string {
+function getApiBaseUrl(): string {
   const configured = process.env.EXPO_PUBLIC_API_URL?.trim();
   if (configured) {
     return configured.replace(/\/+$/, "");
@@ -128,7 +122,7 @@ export async function getStoredSession(): Promise<StoredSession> {
   return { authToken, profileId, userName, avatarColor };
 }
 
-export async function persistSession(
+async function persistSession(
   profile: Pick<Profile, "id" | "name" | "avatarColor">,
   token?: string,
 ): Promise<void> {
@@ -147,21 +141,12 @@ export async function clearStoredAuthToken(): Promise<void> {
   await AsyncStorage.removeItem(STORAGE_KEYS.authToken);
 }
 
-export async function clearStoredSession(): Promise<void> {
-  await AsyncStorage.multiRemove([
-    STORAGE_KEYS.authToken,
-    STORAGE_KEYS.profileId,
-    STORAGE_KEYS.userName,
-    STORAGE_KEYS.avatarColor,
-  ]);
-}
-
-export interface ApiFetchOptions extends RequestInit {
+interface ApiFetchOptions extends RequestInit {
   auth?: boolean;
   token?: string | null;
 }
 
-export async function apiFetch<T>(
+async function apiFetch<T>(
   path: string,
   options: ApiFetchOptions = {},
 ): Promise<T> {
@@ -215,13 +200,6 @@ export async function apiFetch<T>(
   }
 
   return (parsed ?? {}) as T;
-}
-
-export async function health(): Promise<{ ok: boolean; db: boolean }> {
-  return apiFetch<{ ok: boolean; db: boolean }>("/api/health", {
-    method: "GET",
-    auth: false,
-  });
 }
 
 export async function createProfile(input: {

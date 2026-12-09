@@ -3,12 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { generateFlagQuestions } from "../../shared/flags";
 import { generateQuestion, roomIdToSeed } from "../../shared/math";
 import type { DuelServerMessage } from "../../shared/protocol";
-import {
-  connectWs,
-  createTestProfile,
-  setupTestDb,
-  sleep,
-} from "./helpers";
+import { connectWs, createTestProfile, setupTestDb } from "./helpers";
 
 function assertNoAnswerLeak(payload: unknown): void {
   const text = JSON.stringify(payload);
@@ -66,7 +61,7 @@ describe("DuelRoom Durable Object", () => {
     ws2.close();
   });
 
-  it("enforces anti-cheat guards (questionIndex, 550ms rate limit, ends_at + 250ms) and hides answers", async () => {
+  it("enforces anti-cheat guards (questionIndex, ends_at + 250ms) and hides answers", async () => {
     const roomId = "ANTI1234";
     const p1 = await createTestProfile("AntiHost");
     const p2 = await createTestProfile("AntiGuest");
@@ -118,18 +113,19 @@ describe("DuelRoom Durable Object", () => {
     expect(nextQ1.question.index).toBe(1);
     assertNoAnswerLeak(nextQ1);
 
-    // Submit immediately (< 550ms) -> RATE_LIMITED
+    // Submit immediately -> accepted (no anti-cheat rate-limit delay)
     const expected1 = generateQuestion(1, seed);
     ws1.send({
       type: "answer",
       questionIndex: 1,
       selectedOption: expected1.answer,
     });
-    const rateErr = await ws1.waitForType("error");
-    expect(rateErr.code).toBe("RATE_LIMITED");
+    const res1 = await ws1.waitForType("answer_result");
+    expect(res1.correct).toBe(true);
+    const nextQ2 = await ws1.waitForType("question");
+    expect(nextQ2.question.index).toBe(2);
 
-    // Wait > 550ms, then push ends_at into the past beyond +250ms grace -> TIME_EXPIRED
-    await sleep(600);
+    // Push ends_at into the past beyond +250ms grace -> TIME_EXPIRED
     await runInDurableObject(stub, async (_instance, state) => {
       state.storage.sql.exec(
         "UPDATE room_meta SET ends_at = ?1 WHERE id = 1",
@@ -138,8 +134,8 @@ describe("DuelRoom Durable Object", () => {
     });
     ws1.send({
       type: "answer",
-      questionIndex: 1,
-      selectedOption: expected1.answer,
+      questionIndex: 2,
+      selectedOption: generateQuestion(2, seed).answer,
     });
     const expiredErr = await ws1.waitForType("error");
     expect(expiredErr.code).toBe("TIME_EXPIRED");
@@ -180,7 +176,6 @@ describe("DuelRoom Durable Object", () => {
 
     const seed = roomIdToSeed(roomId);
     for (let i = 0; i < 5; i++) {
-      if (i > 0) await sleep(580);
       const q = generateQuestion(i, seed);
       ws1.send({
         type: "answer",
@@ -278,12 +273,6 @@ describe("DuelRoom Durable Object", () => {
     assertNoAnswerLeak(midState);
 
     for (let i = 0; i < 15; i++) {
-      if (i > 0) {
-        // Clear rate limit timestamps cleanly to keep test fast while testing all 15 questions
-        await runInDurableObject(stub, async (_instance, state) => {
-          state.storage.sql.exec("UPDATE players SET last_answer_at = 0");
-        });
-      }
       ws1.send({
         type: "answer",
         questionIndex: i,
@@ -385,12 +374,6 @@ describe("DuelRoom Durable Object", () => {
     assertNoAnswerLeak(midState);
 
     for (let i = 0; i < 15; i++) {
-      if (i > 0) {
-        // Clear rate limit timestamps cleanly to keep test fast while testing all 15 questions
-        await runInDurableObject(stub, async (_instance, state) => {
-          state.storage.sql.exec("UPDATE players SET last_answer_at = 0");
-        });
-      }
       ws1.send({
         type: "answer",
         questionIndex: i,

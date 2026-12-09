@@ -1,29 +1,12 @@
 import type { Env } from "../env";
 import {
+  PROFILE_COLUMNS,
   jsonResponse,
   mapProfileRow,
+  parseClampedInt,
   type ProfileDTO,
   type ProfileRow,
 } from "../utils/http";
-
-const PROFILE_COLUMNS =
-  "id, name, avatar_color, wins, losses, streak_count, last_game_played_at, streak_days, created_at, last_active_at";
-
-function parseClampedInt(
-  raw: string | null,
-  defaultValue: number,
-  min: number,
-  max: number,
-): number {
-  if (raw === null || raw.trim() === "") {
-    return defaultValue;
-  }
-  const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed)) {
-    return defaultValue;
-  }
-  return Math.min(max, Math.max(min, parsed));
-}
 
 export async function handleLeaderboardRoute(
   request: Request,

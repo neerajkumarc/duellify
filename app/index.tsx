@@ -2,14 +2,8 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import {
   View,
   Text,
-  TextInput,
-  TouchableOpacity,
-  KeyboardAvoidingView,
-  Platform,
-  Modal,
   StyleSheet,
   ActivityIndicator,
-  ScrollView,
   useWindowDimensions,
   Image,
 } from "react-native";
@@ -17,8 +11,6 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useCameraPermissions } from "expo-camera";
 import Animated, {
   FadeIn,
-  FadeInDown,
-  FadeInUp,
   ZoomIn,
   useAnimatedStyle,
   useSharedValue,
@@ -27,7 +19,6 @@ import Animated, {
   withTiming,
   Easing,
 } from "react-native-reanimated";
-import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useNetInfo } from "@react-native-community/netinfo";
 import {
@@ -55,7 +46,7 @@ import {
   type PresenceServerMessage,
 } from "@/lib/realtime";
 import { generateRandomUsername } from "@/lib/username";
-import { colors, layout, spacing } from "../constants/theme";
+import { colors, spacing } from "../constants/theme";
 import { CTAButton } from "../components/Button";
 
 // Screen Components
@@ -207,7 +198,7 @@ export default function HomeScreen() {
     } else {
       pulseScale.value = 1;
     }
-  }, [isSearchingMatch]);
+  }, [isSearchingMatch, pulseScale]);
 
   const pulseStyle = useAnimatedStyle(() => ({
     transform: [{ scale: pulseScale.value }],
@@ -697,32 +688,22 @@ export default function HomeScreen() {
     }
   };
 
-  // Accept Challenge (navigation happens on the challenge_accepted event,
-  // which the hub sends to both players with the generated roomId)
-  const handleAcceptChallenge = () => {
+  // Respond to a challenge (navigation happens on the challenge_accepted
+  // event, which the hub sends to both players with the generated roomId)
+  const respondToIncomingChallenge = (accept: boolean) => {
     if (!incomingChallenge) return;
     const challenge = incomingChallenge;
     setIncomingChallenge(null);
     getSharedPresenceClient().respondChallenge({
       challengeId: challenge.challengeId,
       fromProfileId: challenge.fromProfileId,
-      accept: true,
+      accept,
       gameType: challenge.gameType,
     });
   };
 
-  // Decline Challenge
-  const handleDeclineChallenge = () => {
-    if (!incomingChallenge) return;
-    const challenge = incomingChallenge;
-    setIncomingChallenge(null);
-    getSharedPresenceClient().respondChallenge({
-      challengeId: challenge.challengeId,
-      fromProfileId: challenge.fromProfileId,
-      accept: false,
-      gameType: challenge.gameType,
-    });
-  };
+  const handleAcceptChallenge = () => respondToIncomingChallenge(true);
+  const handleDeclineChallenge = () => respondToIncomingChallenge(false);
 
   // Dismiss/Cancel Outgoing Challenge
   const handleDismissSentChallenge = () => {
@@ -929,387 +910,14 @@ export default function HomeScreen() {
   );
 }
 
-const VIEWFINDER_SIZE = 250;
 
 const styles = StyleSheet.create({
-  youBadge: {
-    paddingHorizontal: 6,
-    paddingVertical: 1,
-    borderRadius: 4,
-  },
-  youBadgeText: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 9,
-  },
   loadingContainer: {
     flex: 1,
     backgroundColor: colors.bgBlack,
     justifyContent: "center",
     alignItems: "center",
   },
-  gameSelectCard: {
-    width: "100%",
-    backgroundColor: colors.offwhite,
-    borderWidth: 2,
-    borderColor: colors.black,
-    borderRadius: layout.borderRadius.md,
-    padding: spacing.md,
-    marginBottom: spacing.xs,
-  },
-  gameSelectTag: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 10,
-    color: colors.white,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: 2,
-    borderRadius: layout.borderRadius.pill,
-    alignSelf: "flex-start",
-    marginBottom: 4,
-    textTransform: "uppercase",
-  },
-  gameSelectTitle: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 20,
-    color: colors.black,
-    marginBottom: 2,
-  },
-  gameSelectDesc: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 11,
-    color: colors.black + "80",
-  },
-  title: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 64,
-    lineHeight: 64,
-    textAlign: "center",
-    textTransform: "uppercase",
-  },
-  label: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 20,
-    color: colors.white,
-    marginBottom: spacing.sm,
-    textTransform: "uppercase",
-  },
-  input: {
-    backgroundColor: colors.black,
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.white,
-    borderRadius: layout.borderRadius.md,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.md,
-    fontSize: 24,
-    fontFamily: "Anton_400Regular",
-    color: colors.white,
-  },
-  profileHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    marginBottom: spacing.sm,
-    paddingHorizontal: layout.screenPaddingH,
-  },
-  profileName: {
-    color: colors.white,
-    fontFamily: "Anton_400Regular",
-    fontSize: 20,
-  },
-  avatar: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.black,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  avatarText: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 28,
-    color: colors.black,
-  },
-  friendsNavBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: colors.white,
-    paddingHorizontal: 10,
-    paddingVertical: spacing.sm,
-    borderRadius: layout.borderRadius.pill,
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.black,
-    gap: 4,
-    position: "relative",
-  },
-  friendsNavText: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 14,
-    color: colors.black,
-  },
-  // Stories Bar Styles
-  storiesContainer: {
-    marginVertical: spacing.md,
-  },
-  storiesTitle: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 14,
-    color: colors.white + "80",
-    letterSpacing: 1.5,
-    paddingHorizontal: layout.screenPaddingH,
-    marginBottom: spacing.xs,
-  },
-  storiesScroll: {
-    paddingHorizontal: layout.screenPaddingH,
-    alignItems: "center",
-    gap: 14,
-  },
-  storyWrapper: {
-    alignItems: "center",
-    width: 72,
-  },
-  storyRing: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    borderWidth: 3,
-    padding: 2,
-    justifyContent: "center",
-    alignItems: "center",
-    position: "relative",
-  },
-  storyAvatar: {
-    width: "100%",
-    height: "100%",
-    borderRadius: 28,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  storyText: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 24,
-    color: colors.black,
-  },
-  storyPencil: {
-    position: "absolute",
-    bottom: -2,
-    right: -2,
-    backgroundColor: colors.black,
-    borderRadius: 8,
-    width: 18,
-    height: 18,
-    justifyContent: "center",
-    alignItems: "center",
-    borderWidth: 1.5,
-    borderColor: colors.white,
-  },
-  storyName: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 12,
-    color: colors.white,
-    marginTop: 4,
-    textAlign: "center",
-    textTransform: "uppercase",
-  },
-  noPlayersStory: {
-    justifyContent: "center",
-    height: 64,
-    paddingRight: spacing.xl,
-  },
-  noPlayersStoryText: {
-    fontFamily: "Anton_400Regular",
-    color: colors.white + "50",
-    fontSize: 14,
-  },
-  card: {
-    borderRadius: layout.borderRadius.xl,
-    padding: spacing.xl,
-    marginBottom: spacing.lg,
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.black,
-    shadowColor: colors.black,
-    shadowOffset: { width: 5, height: 5 },
-    shadowOpacity: 1,
-    shadowRadius: 0,
-    elevation: 4,
-  },
-  cardTag: {
-    backgroundColor: colors.green,
-    fontFamily: "Anton_400Regular",
-    fontSize: 14,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.xs,
-    borderRadius: layout.borderRadius.pill,
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.black,
-    alignSelf: "flex-start",
-    marginBottom: spacing.sm,
-    overflow: "hidden",
-  },
-  cardTitle: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 36,
-    color: colors.black,
-    marginBottom: spacing.xs,
-  },
-  cardSubtitle: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 16,
-    color: colors.black,
-  },
-  backButton: {
-    alignSelf: "flex-start",
-    paddingVertical: spacing.xs,
-    paddingHorizontal: spacing.sm,
-    backgroundColor: colors.white,
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.black,
-    borderRadius: layout.borderRadius.pill,
-  },
-  backButtonText: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 16,
-    color: colors.black,
-  },
-  dividerRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginVertical: spacing.sm,
-  },
-  dividerLine: {
-    flex: 1,
-    height: 2,
-    backgroundColor: colors.black + "20",
-  },
-  dividerText: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 14,
-    color: colors.black + "50",
-    marginHorizontal: spacing.sm,
-  },
-  joinInput: {
-    backgroundColor: colors.white,
-    color: colors.black,
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.black,
-    borderRadius: layout.borderRadius.md,
-    fontSize: 20,
-    fontFamily: "Anton_400Regular",
-    paddingVertical: spacing.md,
-    textAlign: "center",
-    marginVertical: spacing.xs,
-    textTransform: "uppercase",
-  },
-  // Scanner styles
-  scannerContainer: { flex: 1, backgroundColor: colors.black },
-  scannerOverlay: { ...StyleSheet.absoluteFillObject, justifyContent: "center", alignItems: "center" },
-  overlayTop: { flex: 1, width: "100%", backgroundColor: "rgba(10, 10, 10, 0.8)", justifyContent: "flex-end", alignItems: "center", paddingBottom: spacing.xl, paddingHorizontal: spacing.xl },
-  overlayMiddle: { flexDirection: "row", height: VIEWFINDER_SIZE },
-  overlaySide: { flex: 1, backgroundColor: "rgba(10, 10, 10, 0.8)" },
-  viewfinder: { width: VIEWFINDER_SIZE, height: VIEWFINDER_SIZE, position: "relative" },
-  overlayBottom: { flex: 1, width: "100%", backgroundColor: "rgba(10, 10, 10, 0.8)", alignItems: "center", paddingTop: spacing.xl },
-  scannerTitle: { fontFamily: "Anton_400Regular", color: colors.white, fontSize: 32, textAlign: "center" },
-  corner: { position: "absolute", width: 32, height: 32, borderColor: colors.green },
-  cornerTL: { top: 0, left: 0, borderTopWidth: 6, borderLeftWidth: 6, borderTopLeftRadius: 16 },
-  cornerTR: { top: 0, right: 0, borderTopWidth: 6, borderRightWidth: 6, borderTopRightRadius: 16 },
-  cornerBL: { bottom: 0, left: 0, borderBottomWidth: 6, borderLeftWidth: 6, borderBottomLeftRadius: 16 },
-  cornerBR: { bottom: 0, right: 0, borderBottomWidth: 6, borderRightWidth: 6, borderBottomRightRadius: 16 },
-
-  // Friends List Styles
-  sectionHeader: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 16,
-    color: colors.white + "80",
-    marginBottom: spacing.xs,
-    letterSpacing: 1.5,
-  },
-  friendCard: {
-    borderRadius: layout.borderRadius.md,
-    padding: spacing.md,
-    flexDirection: "row",
-    alignItems: "center",
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.black,
-    gap: 12,
-    marginBottom: spacing.xs,
-    shadowColor: colors.black,
-    shadowOffset: { width: 3, height: 3 },
-    shadowOpacity: 1,
-    shadowRadius: 0,
-    elevation: 3,
-  },
-  friendAvatar: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: colors.green,
-    borderWidth: 2,
-    borderColor: colors.black,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  friendAvatarText: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 24,
-    color: colors.black,
-  },
-  friendName: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 20,
-    color: colors.black,
-  },
-  friendStatusText: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 12,
-    color: colors.black + "80",
-  },
-  friendCardBtnAccept: {
-    backgroundColor: colors.green,
-    padding: spacing.sm,
-    borderRadius: layout.borderRadius.pill,
-    borderWidth: 2,
-    borderColor: colors.black,
-  },
-  friendCardBtnDecline: {
-    backgroundColor: colors.wrong,
-    padding: spacing.sm,
-    borderRadius: layout.borderRadius.pill,
-    borderWidth: 2,
-    borderColor: colors.black,
-  },
-  friendCardBtnChallenge: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.xs,
-    borderRadius: layout.borderRadius.pill,
-    borderWidth: 2,
-    borderColor: colors.black,
-  },
-  friendChallengeBtnText: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 14,
-    color: colors.white,
-  },
-  emptyFriendsCard: {
-    backgroundColor: colors.black,
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.white + "20",
-    borderRadius: layout.borderRadius.xl,
-    padding: spacing.xl,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  emptyFriendsText: {
-    fontFamily: "Anton_400Regular",
-    color: colors.white,
-    fontSize: 20,
-    marginBottom: spacing.xs,
-  },
-  emptyFriendsSubtext: {
-    fontFamily: "Anton_400Regular",
-    color: colors.white + "50",
-    fontSize: 14,
-    textAlign: "center",
-  },
-
   // Matchmaking Overlay
   matchmakingOverlay: {
     ...StyleSheet.absoluteFillObject,
@@ -1341,200 +949,5 @@ const styles = StyleSheet.create({
     color: colors.white + "60",
     textAlign: "center",
     marginTop: spacing.xs,
-  },
-
-  // Incoming Challenge Modal
-  challengeModalContainer: {
-    flex: 1,
-    backgroundColor: "rgba(10, 10, 10, 0.85)",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: spacing.xl,
-  },
-  challengeCard: {
-    backgroundColor: colors.white,
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.black,
-    borderRadius: layout.borderRadius.xl,
-    padding: spacing.xl,
-    width: "100%",
-    maxWidth: 360,
-    alignItems: "center",
-    shadowColor: colors.black,
-    shadowOffset: { width: 6, height: 6 },
-    shadowOpacity: 1,
-    shadowRadius: 0,
-    elevation: 5,
-  },
-  challengeIcon: {
-    fontSize: 64,
-    marginBottom: spacing.sm,
-  },
-  challengeTitle: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 32,
-    color: colors.black,
-    textAlign: "center",
-    marginBottom: spacing.xs,
-  },
-  challengeMsg: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 16,
-    color: colors.black + "80",
-    textAlign: "center",
-    lineHeight: 20,
-    marginBottom: spacing.lg,
-  },
-
-  // Player Detail Card Modal
-  userModalContainer: {
-    flex: 1,
-    backgroundColor: "rgba(10, 10, 10, 0.7)",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: spacing.xl,
-  },
-  userModalCard: {
-    backgroundColor: colors.white,
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.black,
-    borderRadius: layout.borderRadius.xl,
-    padding: spacing.xl,
-    width: "100%",
-    maxWidth: 340,
-    alignItems: "center",
-    shadowColor: colors.black,
-    shadowOffset: { width: 6, height: 6 },
-    shadowOpacity: 1,
-    shadowRadius: 0,
-    elevation: 5,
-  },
-  userModalAvatar: {
-    width: 96,
-    height: 96,
-    borderRadius: 48,
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.black,
-    justifyContent: "center",
-    alignItems: "center",
-    marginBottom: spacing.sm,
-  },
-  userModalAvatarText: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 48,
-    color: colors.black,
-  },
-  userModalName: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 28,
-    color: colors.black,
-    marginBottom: spacing.xs,
-  },
-  userStatusTag: {
-    borderWidth: 2,
-    borderRadius: layout.borderRadius.pill,
-    paddingHorizontal: spacing.md,
-    paddingVertical: 2,
-    marginBottom: spacing.md,
-  },
-  userStatusText: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 12,
-  },
-  statsCard: {
-    flexDirection: "row",
-    backgroundColor: colors.offwhite,
-    borderWidth: 2,
-    borderColor: colors.black,
-    borderRadius: layout.borderRadius.md,
-    paddingVertical: spacing.md,
-    width: "100%",
-    marginBottom: spacing.md,
-  },
-  statsCol: {
-    flex: 1,
-    alignItems: "center",
-  },
-  statsNum: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 32,
-    color: colors.black,
-  },
-  statsLbl: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 12,
-    color: colors.black + "60",
-  },
-  statsDivider: {
-    width: 2,
-    backgroundColor: colors.black + "20",
-  },
-  friendsBadge: {
-    position: "absolute",
-    top: -8,
-    right: -8,
-    backgroundColor: colors.wrong,
-    borderRadius: 10,
-    minWidth: 20,
-    height: 20,
-    justifyContent: "center",
-    alignItems: "center",
-    paddingHorizontal: 5,
-    borderWidth: 1.5,
-    borderColor: colors.black,
-    zIndex: 10,
-  },
-  friendsCardBadge: {
-    position: "absolute",
-    top: -6,
-    right: -6,
-    backgroundColor: colors.wrong,
-    borderRadius: 10,
-    minWidth: 20,
-    height: 20,
-    justifyContent: "center",
-    alignItems: "center",
-    paddingHorizontal: 5,
-    borderWidth: 1.5,
-    borderColor: colors.black,
-    zIndex: 10,
-  },
-  friendsBadgeText: {
-    color: colors.white,
-    fontFamily: "Anton_400Regular",
-    fontSize: 10,
-    lineHeight: 12,
-  },
-  searchSection: {
-    marginBottom: spacing.md,
-    width: "100%",
-  },
-  searchRow: {
-    flexDirection: "row",
-    gap: spacing.sm,
-    alignItems: "center",
-  },
-  searchInput: {
-    flex: 1,
-    backgroundColor: colors.black,
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.white,
-    borderRadius: layout.borderRadius.md,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    fontSize: 18,
-    fontFamily: "Anton_400Regular",
-    color: colors.white,
-    textTransform: "uppercase",
-  },
-  clearSearchBtn: {
-    backgroundColor: colors.white,
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.black,
-    borderRadius: layout.borderRadius.pill,
-    width: 36,
-    height: 36,
-    justifyContent: "center",
-    alignItems: "center",
   },
 });

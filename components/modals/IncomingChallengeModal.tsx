@@ -35,7 +35,8 @@ export function IncomingChallengeModal({ visible, challengerName, gameType, onAc
   );
 }
 
-const styles = StyleSheet.create({
+// Shared with OutgoingChallengeModal: identical card/challenge styling.
+export const challengeStyles = StyleSheet.create({
   challengeModalContainer: {
     flex: 1,
     backgroundColor: "rgba(10, 10, 10, 0.85)",
@@ -78,3 +79,5 @@ const styles = StyleSheet.create({
     marginBottom: spacing.lg,
   },
 });
+
+const styles = challengeStyles;

@@ -22,7 +22,6 @@ import {
 
 const COUNTDOWN_MS = 3_000;
 const ANSWER_GRACE_MS = 250;
-const ANSWER_RATE_LIMIT_MS = 550;
 const ABANDON_TIMEOUT_MS = 20_000;
 const FINISHED_CLEANUP_MS = 5 * 60_000;
 const LOBBY_IDLE_TIMEOUT_MS = 15 * 60_000;
@@ -124,6 +123,27 @@ function normalizeQuizTopic(value: unknown, fallback: string): string {
   }
   const trimmed = value.trim().slice(0, 60);
   return trimmed.length > 0 ? trimmed : DEFAULT_QUIZ_TOPIC;
+}
+
+// Callers that must reject an invalid gameType (config_update/start_game)
+// validate it before calling this, so falling back here is unreachable for them.
+function resolveConfig(
+  meta: RoomMetaRow,
+  msg: { gameType?: unknown; quizTopic?: unknown; questionCount?: unknown },
+): { nextGameType: GameType; nextTopic: string; nextCount: number } {
+  return {
+    nextGameType: isValidGameType(msg.gameType)
+      ? msg.gameType
+      : (meta.game_type as GameType),
+    nextTopic:
+      msg.quizTopic !== undefined
+        ? normalizeQuizTopic(msg.quizTopic, meta.quiz_topic)
+        : meta.quiz_topic,
+    nextCount:
+      msg.questionCount !== undefined
+        ? clampQuestionCount(msg.questionCount, meta.question_count)
+        : meta.question_count,
+  };
 }
 
 function extractRoomId(request: Request): string {
@@ -230,6 +250,27 @@ export class DuelRoom extends DurableObject<Env> {
       )
       .toArray();
     return rows[0] ?? null;
+  }
+
+  private updateTzOffset(profileId: string, value: unknown): void {
+    if (typeof value === "number" && Number.isFinite(value)) {
+      this.ctx.storage.sql.exec(
+        "UPDATE players SET tz_offset_minutes = ?1 WHERE profile_id = ?2",
+        clampTzOffsetMinutes(value),
+        profileId,
+      );
+    }
+  }
+
+  private broadcastRematchState(players: PlayerRow[], now: number): void {
+    this.broadcast({
+      type: "rematch_state",
+      players: players.map((p) => ({
+        profileId: p.profile_id,
+        rematchState: p.rematch_state as RematchState,
+      })),
+      serverTime: now,
+    });
   }
 
   private toPlayerSnapshot(p: PlayerRow): DuelPlayerSnapshot {
@@ -726,16 +767,7 @@ export class DuelRoom extends DurableObject<Env> {
     msg: Extract<DuelClientMessage, { type: "join" }>,
     now: number,
   ): Promise<void> {
-    if (
-      typeof msg.tzOffsetMinutes === "number" &&
-      Number.isFinite(msg.tzOffsetMinutes)
-    ) {
-      this.ctx.storage.sql.exec(
-        "UPDATE players SET tz_offset_minutes = ?1 WHERE profile_id = ?2",
-        clampTzOffsetMinutes(msg.tzOffsetMinutes),
-        player.profile_id,
-      );
-    }
+    this.updateTzOffset(player.profile_id, msg.tzOffsetMinutes);
 
     let updatedMeta = meta;
     if (meta.phase === "lobby" && player.is_host === 1 && meta.is_generating === 0) {
@@ -745,17 +777,7 @@ export class DuelRoom extends DurableObject<Env> {
         msg.questionCount !== undefined;
 
       if (hasConfigChange) {
-        const nextGameType: GameType = isValidGameType(msg.gameType)
-          ? msg.gameType
-          : (meta.game_type as GameType);
-        const nextTopic =
-          msg.quizTopic !== undefined
-            ? normalizeQuizTopic(msg.quizTopic, meta.quiz_topic)
-            : meta.quiz_topic;
-        const nextCount =
-          msg.questionCount !== undefined
-            ? clampQuestionCount(msg.questionCount, meta.question_count)
-            : meta.question_count;
+        const { nextGameType, nextTopic, nextCount } = resolveConfig(meta, msg);
 
         this.ctx.storage.sql.exec(
           `UPDATE room_meta
@@ -831,16 +853,7 @@ export class DuelRoom extends DurableObject<Env> {
       return;
     }
 
-    const nextGameType: GameType =
-      msg.gameType ?? (meta.game_type as GameType);
-    const nextTopic =
-      msg.quizTopic !== undefined
-        ? normalizeQuizTopic(msg.quizTopic, meta.quiz_topic)
-        : meta.quiz_topic;
-    const nextCount =
-      msg.questionCount !== undefined
-        ? clampQuestionCount(msg.questionCount, meta.question_count)
-        : meta.question_count;
+    const { nextGameType, nextTopic, nextCount } = resolveConfig(meta, msg);
 
     this.ctx.storage.sql.exec(
       `UPDATE room_meta
@@ -907,27 +920,9 @@ export class DuelRoom extends DurableObject<Env> {
         return false;
       }
 
-      if (
-        typeof msg.tzOffsetMinutes === "number" &&
-        Number.isFinite(msg.tzOffsetMinutes)
-      ) {
-        this.ctx.storage.sql.exec(
-          "UPDATE players SET tz_offset_minutes = ?1 WHERE profile_id = ?2",
-          clampTzOffsetMinutes(msg.tzOffsetMinutes),
-          profileId,
-        );
-      }
+      this.updateTzOffset(profileId, msg.tzOffsetMinutes);
 
-      const nextGameType: GameType =
-        msg.gameType ?? (meta.game_type as GameType);
-      const nextTopic =
-        msg.quizTopic !== undefined
-          ? normalizeQuizTopic(msg.quizTopic, meta.quiz_topic)
-          : meta.quiz_topic;
-      const nextCount =
-        msg.questionCount !== undefined
-          ? clampQuestionCount(msg.questionCount, meta.question_count)
-          : meta.question_count;
+      const { nextGameType, nextTopic, nextCount } = resolveConfig(meta, msg);
 
       if (nextGameType === "quiz") {
         this.ctx.storage.sql.exec(
@@ -1023,21 +1018,9 @@ export class DuelRoom extends DurableObject<Env> {
         return;
       }
 
-      const storedQuestions = result.questions.slice(0, params.count);
-      const actualCount = storedQuestions.length;
-
-      this.ctx.storage.sql.exec("DELETE FROM questions");
-      for (let i = 0; i < storedQuestions.length; i++) {
-        const q = storedQuestions[i];
-        this.ctx.storage.sql.exec(
-          `INSERT INTO questions (idx, expression, options_json, correct_answer)
-           VALUES (?1, ?2, ?3, ?4)`,
-          i,
-          q.expression,
-          JSON.stringify(q.options),
-          q.answer,
-        );
-      }
+      const actualCount = this.persistQuestions(
+        result.questions.slice(0, params.count),
+      );
 
       this.ctx.storage.sql.exec(
         `UPDATE room_meta
@@ -1157,16 +1140,6 @@ export class DuelRoom extends DurableObject<Env> {
         ws,
         "INVALID_QUESTION_INDEX",
         "Unexpected questionIndex",
-        now,
-      );
-      return;
-    }
-
-    if (now - player.last_answer_at < ANSWER_RATE_LIMIT_MS) {
-      this.sendError(
-        ws,
-        "RATE_LIMITED",
-        "Answers submitted too quickly",
         now,
       );
       return;
@@ -1382,16 +1355,7 @@ export class DuelRoom extends DurableObject<Env> {
         return;
       }
 
-      if (
-        typeof msg.tzOffsetMinutes === "number" &&
-        Number.isFinite(msg.tzOffsetMinutes)
-      ) {
-        this.ctx.storage.sql.exec(
-          "UPDATE players SET tz_offset_minutes = ?1 WHERE profile_id = ?2",
-          clampTzOffsetMinutes(msg.tzOffsetMinutes),
-          profileId,
-        );
-      }
+      this.updateTzOffset(profileId, msg.tzOffsetMinutes);
 
       this.ctx.storage.sql.exec(
         "UPDATE players SET rematch_state = 'requested' WHERE profile_id = ?1",
@@ -1399,14 +1363,7 @@ export class DuelRoom extends DurableObject<Env> {
       );
 
       const updatedPlayers = this.getPlayers();
-      this.broadcast({
-        type: "rematch_state",
-        players: updatedPlayers.map((p) => ({
-          profileId: p.profile_id,
-          rematchState: p.rematch_state as RematchState,
-        })),
-        serverTime: now,
-      });
+      this.broadcastRematchState(updatedPlayers, now);
 
       const bothRequested =
         updatedPlayers.length >= 2 &&
@@ -1503,14 +1460,7 @@ export class DuelRoom extends DurableObject<Env> {
           questionCount: meta.question_count,
           serverTime: now,
         });
-        this.broadcast({
-          type: "rematch_state",
-          players: players.map((p) => ({
-            profileId: p.profile_id,
-            rematchState: p.rematch_state as RematchState,
-          })),
-          serverTime: now,
-        });
+        this.broadcastRematchState(players, now);
         this.broadcast({
           type: "error",
           code: "QUIZ_GENERATION_FAILED",
@@ -1520,21 +1470,9 @@ export class DuelRoom extends DurableObject<Env> {
         return;
       }
 
-      const storedQuestions = result.questions.slice(0, rematchQuiz.count);
-      const actualCount = storedQuestions.length;
-
-      this.ctx.storage.sql.exec("DELETE FROM questions");
-      for (let i = 0; i < storedQuestions.length; i++) {
-        const q = storedQuestions[i];
-        this.ctx.storage.sql.exec(
-          `INSERT INTO questions (idx, expression, options_json, correct_answer)
-           VALUES (?1, ?2, ?3, ?4)`,
-          i,
-          q.expression,
-          JSON.stringify(q.options),
-          q.answer,
-        );
-      }
+      const actualCount = this.persistQuestions(
+        result.questions.slice(0, rematchQuiz.count),
+      );
 
       this.ctx.storage.sql.exec(
         "UPDATE room_meta SET is_generating = 0, question_count = ?1 WHERE id = 1",
@@ -1587,14 +1525,7 @@ export class DuelRoom extends DurableObject<Env> {
     );
 
     const updatedPlayers = this.getPlayers();
-    this.broadcast({
-      type: "rematch_state",
-      players: updatedPlayers.map((p) => ({
-        profileId: p.profile_id,
-        rematchState: p.rematch_state as RematchState,
-      })),
-      serverTime: now,
-    });
+    this.broadcastRematchState(updatedPlayers, now);
   }
 
   private async finishMatch(params: {
@@ -1891,6 +1822,18 @@ export class DuelRoom extends DurableObject<Env> {
     });
   }
 
+  private findAbandoned(
+    players: PlayerRow[],
+    effectiveNow: number,
+  ): PlayerRow | undefined {
+    return players.find(
+      (p) =>
+        p.connected === 0 &&
+        p.disconnected_at !== null &&
+        effectiveNow >= p.disconnected_at + ABANDON_TIMEOUT_MS,
+    );
+  }
+
   async alarm(): Promise<void> {
     await this.ctx.blockConcurrencyWhile(async () => {
       this.ensureSchema();
@@ -1905,14 +1848,7 @@ export class DuelRoom extends DurableObject<Env> {
 
       if (meta.phase === "countdown") {
         const players = this.getPlayers();
-        const abandoned = players.filter(
-          (p) =>
-            p.connected === 0 &&
-            p.disconnected_at !== null &&
-            effectiveNow >= p.disconnected_at + ABANDON_TIMEOUT_MS,
-        );
-
-        if (abandoned.length > 0) {
+        if (this.findAbandoned(players, effectiveNow)) {
           const connectedPlayer = players.find((p) => p.connected === 1);
           await this.finishMatch({
             reason: "forfeit",
@@ -1966,14 +1902,7 @@ export class DuelRoom extends DurableObject<Env> {
 
       if (meta.phase === "playing") {
         const players = this.getPlayers();
-        const abandoned = players.filter(
-          (p) =>
-            p.connected === 0 &&
-            p.disconnected_at !== null &&
-            effectiveNow >= p.disconnected_at + ABANDON_TIMEOUT_MS,
-        );
-
-        if (abandoned.length > 0) {
+        if (this.findAbandoned(players, effectiveNow)) {
           const connectedPlayer = players.find((p) => p.connected === 1);
           await this.finishMatch({
             reason: "forfeit",

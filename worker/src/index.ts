@@ -132,47 +132,34 @@ async function routeWebSocketRequest(
   env: Env,
   url: URL,
 ): Promise<Response> {
-  if (url.pathname === "/ws/presence") {
-    if (request.method !== "GET") {
-      return errorResponse("Method not allowed", 405);
-    }
-    const auth = await authenticateWebSocket(request, env, url);
-    if ("response" in auth) {
-      return auth.response;
-    }
-    const id = env.PRESENCE_HUB.idFromName("global");
-    const stub = env.PRESENCE_HUB.get(id);
-    return stub.fetch(buildForwardedWsRequest(request, auth.profile));
-  }
-
+  // Branch first (unknown path is 404), then method, then room-id decode:
+  // preserves the original 404/405/400/401 precedence for both branches.
+  let roomId: string | undefined;
   const roomMatch = url.pathname.match(/^\/ws\/room\/([^/]+)$/);
+  if (!roomMatch && url.pathname !== "/ws/presence") {
+    return errorResponse("Not found", 404);
+  }
+  if (request.method !== "GET") {
+    return errorResponse("Method not allowed", 405);
+  }
   if (roomMatch) {
-    if (request.method !== "GET") {
-      return errorResponse("Method not allowed", 405);
-    }
-    let decodedRoomId: string;
     try {
-      decodedRoomId = decodeURIComponent(roomMatch[1]).trim().toUpperCase();
+      roomId = decodeURIComponent(roomMatch[1]).trim().toUpperCase();
     } catch {
       return errorResponse("Invalid room ID", 400);
     }
-    if (!decodedRoomId) {
+    if (!roomId) {
       return errorResponse("Invalid room ID", 400);
     }
-
-    const auth = await authenticateWebSocket(request, env, url);
-    if ("response" in auth) {
-      return auth.response;
-    }
-
-    const id = env.DUEL_ROOM.idFromName(decodedRoomId);
-    const stub = env.DUEL_ROOM.get(id);
-    return stub.fetch(
-      buildForwardedWsRequest(request, auth.profile, decodedRoomId),
-    );
+  }
+  const auth = await authenticateWebSocket(request, env, url);
+  if ("response" in auth) {
+    return auth.response;
   }
 
-  return errorResponse("Not found", 404);
+  const namespace = roomId ? env.DUEL_ROOM : env.PRESENCE_HUB;
+  const stub = namespace.get(namespace.idFromName(roomId ?? "global"));
+  return stub.fetch(buildForwardedWsRequest(request, auth.profile, roomId));
 }
 
 export default {

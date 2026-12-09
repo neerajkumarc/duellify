@@ -31,57 +31,25 @@ export function GameTypePromptModal({ visible, targetUser, onSelectGame, onClose
 
           {/* Game cards: 2 per row */}
           <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", rowGap: spacing.sm, width: "100%" }}>
-            {/* Math Duel Button Card */}
-            <TouchableOpacity
-              onPress={() => onSelectGame("math")}
-              activeOpacity={0.8}
-              style={[styles.gameSelectCard, { borderColor: colors.purple, width: "48%", marginTop: 0, marginBottom: 0, minHeight: 104 }]}
-            >
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.gameSelectTag, { backgroundColor: colors.purple }]}>FAST-PACED</Text>
-                <Text style={[styles.gameSelectTitle, { fontSize: 16 }]}>🧮 MATH DUEL</Text>
-                <Text style={styles.gameSelectDesc}>OUTSMART RIVAL IN CALCULATION</Text>
-              </View>
-            </TouchableOpacity>
-
-            {/* Tug of War Button Card */}
-            <TouchableOpacity
-              onPress={() => onSelectGame("tug")}
-              activeOpacity={0.8}
-              style={[styles.gameSelectCard, { borderColor: colors.orange, width: "48%", marginTop: 0, marginBottom: 0, minHeight: 104 }]}
-            >
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.gameSelectTag, { backgroundColor: colors.orange }]}>RAPID FIRE</Text>
-                <Text style={[styles.gameSelectTitle, { fontSize: 16 }]}>🪢 TUG OF WAR</Text>
-                <Text style={styles.gameSelectDesc}>PULL THE ROPE BY SOLVING MATH FASTER</Text>
-              </View>
-            </TouchableOpacity>
-
-            {/* AI Quiz Button Card */}
-            <TouchableOpacity
-              onPress={() => onSelectGame("quiz")}
-              activeOpacity={0.8}
-              style={[styles.gameSelectCard, { borderColor: colors.blue, width: "48%", marginTop: 0, marginBottom: 0, minHeight: 104 }]}
-            >
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.gameSelectTag, { backgroundColor: colors.blue, color: colors.black }]}>AI POWERED</Text>
-                <Text style={[styles.gameSelectTitle, { fontSize: 16 }]}>🧠 AI TOPIC QUIZ</Text>
-                <Text style={styles.gameSelectDesc}>CHALLENGE FRIEND ON ANY CUSTOM AI TOPIC</Text>
-              </View>
-            </TouchableOpacity>
-
-            {/* Flag Guessing Button Card */}
-            <TouchableOpacity
-              onPress={() => onSelectGame("flags")}
-              activeOpacity={0.8}
-              style={[styles.gameSelectCard, { borderColor: colors.yellow, width: "48%", marginTop: 0, marginBottom: 0, minHeight: 104 }]}
-            >
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.gameSelectTag, { backgroundColor: colors.yellow }]}>GEOGRAPHY</Text>
-                <Text style={[styles.gameSelectTitle, { fontSize: 16 }]}>🌍 FLAG GUESSING</Text>
-                <Text style={styles.gameSelectDesc}>GUESS THE COUNTRY FROM ITS FLAG</Text>
-              </View>
-            </TouchableOpacity>
+            {([
+              { gameType: "math", color: colors.purple, tagColor: colors.white, tag: "FAST-PACED", title: "🧮 MATH DUEL", desc: "OUTSMART RIVAL IN CALCULATION" },
+              { gameType: "tug", color: colors.orange, tagColor: colors.white, tag: "RAPID FIRE", title: "🪢 TUG OF WAR", desc: "PULL THE ROPE BY SOLVING MATH FASTER" },
+              { gameType: "quiz", color: colors.blue, tagColor: colors.black, tag: "AI POWERED", title: "🧠 AI TOPIC QUIZ", desc: "CHALLENGE FRIEND ON ANY CUSTOM AI TOPIC" },
+              { gameType: "flags", color: colors.yellow, tagColor: colors.white, tag: "GEOGRAPHY", title: "🌍 FLAG GUESSING", desc: "GUESS THE COUNTRY FROM ITS FLAG" },
+            ] as const).map((g) => (
+              <TouchableOpacity
+                key={g.gameType}
+                onPress={() => onSelectGame(g.gameType)}
+                activeOpacity={0.8}
+                style={[styles.gameSelectCard, { borderColor: g.color, width: "48%", marginTop: 0, marginBottom: 0, minHeight: 104 }]}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.gameSelectTag, { backgroundColor: g.color, color: g.tagColor }]}>{g.tag}</Text>
+                  <Text style={[styles.gameSelectTitle, { fontSize: 16 }]}>{g.title}</Text>
+                  <Text style={styles.gameSelectDesc}>{g.desc}</Text>
+                </View>
+              </TouchableOpacity>
+            ))}
           </View>
 
           {/* Cancel button */}

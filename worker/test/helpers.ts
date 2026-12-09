@@ -1,17 +1,7 @@
 import { applyD1Migrations, env, SELF } from "cloudflare:test";
+import type { ProfileDTO } from "../src/utils/http";
 
-export interface TestProfile {
-  id: string;
-  name: string;
-  avatarColor: string;
-  wins: number;
-  losses: number;
-  streakCount: number;
-  lastGamePlayedAt: number | null;
-  streakDays: string;
-  createdAt: number;
-  lastActiveAt: number;
-}
+export type TestProfile = ProfileDTO;
 
 export async function setupTestDb(): Promise<void> {
   const migrations = (env as unknown as { TEST_MIGRATIONS: D1Migration[] })
@@ -52,10 +42,6 @@ export async function createTestProfile(
     throw new Error(`Failed to create test profile (${res.status}): ${text}`);
   }
   return (await res.json()) as { profile: TestProfile; token: string };
-}
-
-export function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export class TestWsClient<TServer extends { type: string } = { type: string }> {

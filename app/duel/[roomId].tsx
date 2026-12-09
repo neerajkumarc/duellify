@@ -142,7 +142,6 @@ export default function DuelScreen() {
     activeGameTypeRef.current = activeGameType;
 
     // Animations
-    const questionScale = useSharedValue(1);
     const scorePopScale = useSharedValue(1);
     const ropePositionShared = useSharedValue(0);
 
@@ -213,8 +212,6 @@ export default function DuelScreen() {
             setQuestionIndex(q.index);
             setSelectedOption(null);
             setCorrectOption(null);
-            // No per-question scale pop: firing it on every question read as shake.
-            questionScale.value = 1;
         };
 
         const unsubscribe = client.subscribe((msg: DuelServerMessage) => {
@@ -490,13 +487,8 @@ export default function DuelScreen() {
                 case "error": {
                     setIsGeneratingRematch(false);
                     if (
-                        msg.code === "RATE_LIMITED" ||
                         msg.code === "STALE_QUESTION" ||
-                        msg.code === "INVALID_QUESTION_INDEX"
-                    ) {
-                        setSelectedOption(null);
-                        setCorrectOption(null);
-                    } else if (
+                        msg.code === "INVALID_QUESTION_INDEX" ||
                         msg.code === "TIME_EXPIRED" ||
                         msg.code === "QUIZ_ALREADY_FINISHED"
                     ) {
@@ -541,47 +533,36 @@ export default function DuelScreen() {
         paramQuizTopic,
         paramQuestionCount,
         paramIsHost,
-        questionScale,
         scorePopScale,
         router,
     ]);
 
-    // 3. Countdown Timer Effect (clock-skew compensated via client.getRemainingSeconds)
+    // 3. Countdown & match timers (clock-skew compensated via client.getRemainingSeconds)
     useEffect(() => {
-        if (phase !== "countdown" || !startTimeState) return;
+        const target =
+            phase === "countdown" ? startTimeState : phase === "playing" ? endsAtState : null;
+        if (!target) return;
 
-        const updateCountdown = () => {
+        const tick = () => {
             const remaining = clientRef.current
-                ? clientRef.current.getRemainingSeconds(startTimeState)
-                : Math.max(0, Math.ceil((startTimeState - Date.now()) / 1000));
+                ? clientRef.current.getRemainingSeconds(target)
+                : Math.max(0, Math.ceil((target - Date.now()) / 1000));
 
-            if (remaining <= 0) {
-                setPhase("playing");
+            if (phase === "countdown") {
+                if (remaining <= 0) {
+                    setPhase("playing");
+                } else {
+                    setCountdownValue(remaining);
+                }
             } else {
-                setCountdownValue(remaining);
+                setTimeLeft(remaining);
             }
         };
 
-        updateCountdown();
-        const interval = setInterval(updateCountdown, 100);
+        tick();
+        const interval = setInterval(tick, 100);
         return () => clearInterval(interval);
-    }, [phase, startTimeState]);
-
-    // 4. Match Timer Effect (clock-skew compensated via client.getRemainingSeconds)
-    useEffect(() => {
-        if (phase !== "playing" || !endsAtState) return;
-
-        const updateTimer = () => {
-            const remaining = clientRef.current
-                ? clientRef.current.getRemainingSeconds(endsAtState)
-                : Math.max(0, Math.ceil((endsAtState - Date.now()) / 1000));
-            setTimeLeft(remaining);
-        };
-
-        updateTimer();
-        const interval = setInterval(updateTimer, 100);
-        return () => clearInterval(interval);
-    }, [phase, endsAtState]);
+    }, [phase, startTimeState, endsAtState]);
 
     // Tug of War net rope position from local player's perspective
     const opponentPullCount = opponent?.pullCount ?? lastOpponentPullCount ?? 0;
@@ -623,10 +604,6 @@ export default function DuelScreen() {
 
     const scoreStyle = useAnimatedStyle(() => ({
         transform: [{ scale: scorePopScale.value }],
-    }));
-
-    const questionAnimStyle = useAnimatedStyle(() => ({
-        transform: [{ scale: questionScale.value }],
     }));
 
     const zoomInEntering300 =
@@ -1428,7 +1405,7 @@ export default function DuelScreen() {
                     <>
                         {/* Question Card (Centered & Big Font) */}
                         <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
-                            <Animated.View style={[{ width: "100%" }, questionAnimStyle]}>
+                            <View style={{ width: "100%" }}>
                                 <View
                                     style={{
                                         backgroundColor: colors.white,
@@ -1456,7 +1433,7 @@ export default function DuelScreen() {
                                         {currentQuestion.expression}
                                     </Text>
                                 </View>
-                            </Animated.View>
+                            </View>
                         </View>
 
                         {/* Options Grid: 2 cards per row */}

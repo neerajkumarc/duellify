@@ -215,21 +215,14 @@ export async function generateQuizQuestions(
   const deepseekKey = env.DEEPSEEK_API_KEY?.trim();
   const quizBackendUrl = env.QUIZ_BACKEND_URL?.trim();
 
-  if (groqKey) {
+  const provider = groqKey
+    ? { url: GROQ_API_URL, apiKey: groqKey, model: GROQ_MODEL }
+    : deepseekKey
+      ? { url: DEEPSEEK_API_URL, apiKey: deepseekKey, model: DEEPSEEK_MODEL }
+      : null;
+  if (provider) {
     return generateQuestionsViaChatProvider({
-      url: GROQ_API_URL,
-      apiKey: groqKey,
-      model: GROQ_MODEL,
-      topic: trimmedTopic,
-      count: clampedCount,
-    });
-  }
-
-  if (deepseekKey) {
-    return generateQuestionsViaChatProvider({
-      url: DEEPSEEK_API_URL,
-      apiKey: deepseekKey,
-      model: DEEPSEEK_MODEL,
+      ...provider,
       topic: trimmedTopic,
       count: clampedCount,
     });

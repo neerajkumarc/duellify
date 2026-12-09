@@ -7,7 +7,7 @@ import type {
   PresenceStatus,
 } from "../../../shared/protocol";
 import type { Env } from "../env";
-import { errorResponse } from "../utils/http";
+import { errorResponse, generateRoomCode } from "../utils/http";
 import type { JoinQueueResult } from "./MatchmakerDO";
 
 interface PresenceAttachment {
@@ -36,18 +36,6 @@ type RosterMetaRow = {
 const ROSTER_THROTTLE_MS = 5_000;
 const MAX_ROSTER_PLAYERS = 30;
 const CHALLENGE_TTL_MS = 120_000;
-const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-const ROOM_CODE_LENGTH = 8;
-
-function generateRoomCode(): string {
-  const bytes = new Uint8Array(ROOM_CODE_LENGTH);
-  crypto.getRandomValues(bytes);
-  let code = "";
-  for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
-    code += ROOM_CODE_ALPHABET[bytes[i] % ROOM_CODE_ALPHABET.length];
-  }
-  return code;
-}
 
 function isPresenceStatus(value: unknown): value is PresenceStatus {
   return value === "idle" || value === "in-lobby" || value === "in-game";
@@ -96,26 +84,20 @@ export class PresenceHubDO extends DurableObject<Env> {
   }
 
   private getActiveSockets(excludeWs?: WebSocket): WebSocket[] {
-    const sockets = this.ctx.getWebSockets();
-    const active: WebSocket[] = [];
-    for (const ws of sockets) {
-      if (excludeWs && ws === excludeWs) {
-        continue;
-      }
-      const attachment = this.getAttachment(ws);
-      if (!attachment || attachment.replaced) {
-        continue;
-      }
-      active.push(ws);
-    }
-    return active;
+    return this.filterActiveSockets(this.ctx.getWebSockets(), excludeWs);
   }
 
   private getActiveSocketsForProfile(
     profileId: string,
     excludeWs?: WebSocket,
   ): WebSocket[] {
-    const sockets = this.ctx.getWebSockets(profileId);
+    return this.filterActiveSockets(this.ctx.getWebSockets(profileId), excludeWs);
+  }
+
+  private filterActiveSockets(
+    sockets: WebSocket[],
+    excludeWs?: WebSocket,
+  ): WebSocket[] {
     const active: WebSocket[] = [];
     for (const ws of sockets) {
       if (excludeWs && ws === excludeWs) {

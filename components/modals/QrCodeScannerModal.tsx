@@ -1,6 +1,6 @@
 import { View, Text, Modal, StyleSheet } from "react-native";
 import { CameraView } from "expo-camera";
-import { colors, layout, spacing } from "../../constants/theme";
+import { colors, spacing } from "../../constants/theme";
 import { CTAButton } from "../Button";
 
 const VIEWFINDER_SIZE = 250;

@@ -1,6 +1,7 @@
-import { View, Text, Modal, StyleSheet } from "react-native";
-import { colors, layout, spacing } from "../../constants/theme";
+import { View, Text, Modal } from "react-native";
+import { colors, spacing } from "../../constants/theme";
 import { CTAButton } from "../Button";
+import { challengeStyles as styles } from "./IncomingChallengeModal";
 
 interface OutgoingChallengeModalProps {
   visible: boolean;
@@ -54,46 +55,3 @@ export function OutgoingChallengeModal({ visible, status, challengedName, gameTy
   );
 }
 
-const styles = StyleSheet.create({
-  challengeModalContainer: {
-    flex: 1,
-    backgroundColor: "rgba(10, 10, 10, 0.85)",
-    justifyContent: "center",
-    alignItems: "center",
-    padding: spacing.xl,
-  },
-  challengeCard: {
-    backgroundColor: colors.white,
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.black,
-    borderRadius: layout.borderRadius.xl,
-    padding: spacing.xl,
-    width: "100%",
-    maxWidth: 360,
-    alignItems: "center",
-    shadowColor: colors.black,
-    shadowOffset: { width: 6, height: 6 },
-    shadowOpacity: 1,
-    shadowRadius: 0,
-    elevation: 5,
-  },
-  challengeIcon: {
-    fontSize: 64,
-    marginBottom: spacing.sm,
-  },
-  challengeTitle: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 32,
-    color: colors.black,
-    textAlign: "center",
-    marginBottom: spacing.xs,
-  },
-  challengeMsg: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 16,
-    color: colors.black + "80",
-    textAlign: "center",
-    lineHeight: 20,
-    marginBottom: spacing.lg,
-  },
-});

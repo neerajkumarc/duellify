@@ -1,6 +1,6 @@
 // Country/flag-emoji dataset and deterministic flag-question generator.
 // Shared by the client and the Cloudflare Worker (same pattern as shared/math.ts):
-// pure functions, seeded RNG, no imports.
+// pure functions, seeded RNG.
 //
 // Source: REST Countries API dataset (https://restcountries.com/v3.1/all?fields=cca2,name,flag).
 // Note: that v3.1 endpoint has since been deprecated and now redirects/returns a
@@ -11,13 +11,15 @@
 // deduped by code, and sorted alphabetically by name.
 // The list is embedded/generated here so no runtime fetch is needed on client or Worker.
 
-export interface FlagCountry {
+import { seededRandom, shuffleWithRng } from "./math";
+
+interface FlagCountry {
   code: string;
   name: string;
   flag: string;
 }
 
-export const FLAG_COUNTRIES: ReadonlyArray<FlagCountry> = [
+const FLAG_COUNTRIES: ReadonlyArray<FlagCountry> = [
   { code: "AF", name: "Afghanistan", flag: "🇦🇫" },
   { code: "AL", name: "Albania", flag: "🇦🇱" },
   { code: "DZ", name: "Algeria", flag: "🇩🇿" },
@@ -270,31 +272,10 @@ export const FLAG_COUNTRIES: ReadonlyArray<FlagCountry> = [
   { code: "AX", name: "Åland Islands", flag: "🇦🇽" },
 ];
 
-export interface FlagQuestion {
+interface FlagQuestion {
   expression: string;
   options: string[];
   answer: string;
-}
-
-export const FLAG_QUESTION_COUNT_DEFAULT = 15;
-
-// Simple seeded random for deterministic question generation
-// (copied from shared/math.ts so this file stays import-free).
-function seededRandom(seed: number): () => number {
-  let s = Math.abs(seed) || 1;
-  return () => {
-    s = (s * 16807 + 12345) % 2147483647;
-    return (s - 1) / 2147483646;
-  };
-}
-
-function shuffleWithRng<T>(arr: T[], rng: () => number): T[] {
-  const shuffled = [...arr];
-  for (let i = shuffled.length - 1; i > 0; i--) {
-    const j = Math.floor(rng() * (i + 1));
-    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-  }
-  return shuffled;
 }
 
 export function generateFlagQuestions(count: number, seed: number): FlagQuestion[] {

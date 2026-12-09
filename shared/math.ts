@@ -1,11 +1,11 @@
-export type MathQuestion = {
+type MathQuestion = {
   expression: string;
   answer: number;
   options: number[];
 };
 
-// Simple seeded random for deterministic question generation
-function seededRandom(seed: number): () => number {
+// Simple seeded random for deterministic question generation (shared with flags.ts)
+export function seededRandom(seed: number): () => number {
   let s = Math.abs(seed) || 1;
   return () => {
     s = (s * 16807 + 12345) % 2147483647;
@@ -13,7 +13,7 @@ function seededRandom(seed: number): () => number {
   };
 }
 
-function shuffleWithRng<T>(arr: T[], rng: () => number): T[] {
+export function shuffleWithRng<T>(arr: T[], rng: () => number): T[] {
   const shuffled = [...arr];
   for (let i = shuffled.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));

@@ -47,7 +47,7 @@ function subscribeToSet<T>(set: Set<T>, listener: T): () => void {
   };
 }
 
-export class PresenceClient {
+class PresenceClient {
   private ws: WebSocket | null = null;
   private tokenOverride: string | null = null;
   private manuallyClosed = false;
@@ -58,7 +58,6 @@ export class PresenceClient {
   private pendingQueue: PresenceClientMessage[] = [];
   private stopReconnect = false;
 
-  private readonly messageListeners = new Set<(msg: PresenceServerMessage) => void>();
   private readonly rosterListeners = new Set<
     (
       players: OnlinePlayerSummary[],
@@ -89,14 +88,9 @@ export class PresenceClient {
   private readonly quickMatchCancelledListeners = new Set<
     (msg: Extract<PresenceServerMessage, { type: "quick_match_cancelled" }>) => void
   >();
-  private readonly connectionListeners = new Set<(connected: boolean) => void>();
   private readonly errorListeners = new Set<
     (msg: Extract<PresenceServerMessage, { type: "error" }>) => void
   >();
-
-  isConnected(): boolean {
-    return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
-  }
 
   async connect(token?: string): Promise<void> {
     if (token !== undefined) {
@@ -146,7 +140,6 @@ export class PresenceClient {
         }
       }
     }
-    this.emitConnectionChange(false);
   }
 
   setStatus(status: PresenceStatus): void {
@@ -163,76 +156,12 @@ export class PresenceClient {
     fromProfileId: string;
     accept: boolean;
     gameType: GameType;
-  }): void;
-  respondChallenge(
-    challengeId: string,
-    fromProfileId: string,
-    accept: boolean,
-    gameType: GameType,
-  ): void;
-  respondChallenge(
-    challengeIdOrParams:
-      | string
-      | {
-          challengeId: string;
-          fromProfileId: string;
-          accept: boolean;
-          gameType: GameType;
-        },
-    fromProfileId?: string,
-    accept?: boolean,
-    gameType?: GameType,
-  ): void {
-    if (typeof challengeIdOrParams === "object") {
-      this.send({
-        type: "challenge_respond",
-        challengeId: challengeIdOrParams.challengeId,
-        fromProfileId: challengeIdOrParams.fromProfileId,
-        accept: challengeIdOrParams.accept,
-        gameType: challengeIdOrParams.gameType,
-      });
-      return;
-    }
-
-    if (
-      fromProfileId === undefined ||
-      accept === undefined ||
-      gameType === undefined
-    ) {
-      throw new Error("respondChallenge requires challengeId, fromProfileId, accept, gameType");
-    }
-
-    this.send({
-      type: "challenge_respond",
-      challengeId: challengeIdOrParams,
-      fromProfileId,
-      accept,
-      gameType,
-    });
+  }): void {
+    this.send({ type: "challenge_respond", ...params });
   }
 
-  cancelChallenge(params: { challengeId: string; toProfileId: string }): void;
-  cancelChallenge(challengeId: string, toProfileId: string): void;
-  cancelChallenge(
-    challengeIdOrParams: string | { challengeId: string; toProfileId: string },
-    toProfileId?: string,
-  ): void {
-    if (typeof challengeIdOrParams === "object") {
-      this.send({
-        type: "challenge_cancel",
-        challengeId: challengeIdOrParams.challengeId,
-        toProfileId: challengeIdOrParams.toProfileId,
-      });
-      return;
-    }
-    if (toProfileId === undefined) {
-      throw new Error("cancelChallenge requires challengeId and toProfileId");
-    }
-    this.send({
-      type: "challenge_cancel",
-      challengeId: challengeIdOrParams,
-      toProfileId,
-    });
+  cancelChallenge(params: { challengeId: string; toProfileId: string }): void {
+    this.send({ type: "challenge_cancel", ...params });
   }
 
   joinQuickMatch(gameType: "math" | "tug"): void {
@@ -241,14 +170,6 @@ export class PresenceClient {
 
   cancelQuickMatch(): void {
     this.send({ type: "quick_match_cancel" });
-  }
-
-  ping(): void {
-    this.send({ type: "ping", clientTime: Date.now() });
-  }
-
-  onMessage(listener: (msg: PresenceServerMessage) => void): () => void {
-    return subscribeToSet(this.messageListeners, listener);
   }
 
   onRoster(
@@ -324,10 +245,6 @@ export class PresenceClient {
     return subscribeToSet(this.quickMatchCancelledListeners, listener);
   }
 
-  onConnectionChange(listener: (connected: boolean) => void): () => void {
-    return subscribeToSet(this.connectionListeners, listener);
-  }
-
   onError(
     listener: (msg: Extract<PresenceServerMessage, { type: "error" }>) => void,
   ): () => void {
@@ -377,7 +294,6 @@ export class PresenceClient {
       }
       if (!token) {
         this.connecting = false;
-        this.emitConnectionChange(false);
         this.emitError({
           type: "error",
           code: "UNAUTHORIZED",
@@ -395,7 +311,6 @@ export class PresenceClient {
         if (this.ws !== socket || this.manuallyClosed) return;
         this.connecting = false;
         this.reconnectAttempt = 0;
-        this.emitConnectionChange(true);
 
         if (this.desiredStatus !== "idle") {
           socket.send(
@@ -437,7 +352,6 @@ export class PresenceClient {
           this.ws = null;
         }
         this.connecting = false;
-        this.emitConnectionChange(false);
 
         if (event.code === 1008) {
           this.stopReconnect = true;
@@ -447,16 +361,11 @@ export class PresenceClient {
       };
     } catch {
       this.connecting = false;
-      this.emitConnectionChange(false);
       this.scheduleReconnect();
     }
   }
 
   private handleMessage(msg: PresenceServerMessage): void {
-    for (const listener of this.messageListeners) {
-      listener(msg);
-    }
-
     switch (msg.type) {
       case "presence_ready":
       case "online_roster":
@@ -512,12 +421,6 @@ export class PresenceClient {
     }
   }
 
-  private emitConnectionChange(connected: boolean): void {
-    for (const listener of this.connectionListeners) {
-      listener(connected);
-    }
-  }
-
   private emitError(
     msg: Extract<PresenceServerMessage, { type: "error" }>,
   ): void {
@@ -556,24 +459,12 @@ export class DuelRoomClient {
   } | null = null;
 
   private readonly messageListeners = new Set<(msg: DuelServerMessage) => void>();
-  private readonly connectionListeners = new Set<(connected: boolean) => void>();
-  private readonly errorListeners = new Set<
-    (msg: Extract<DuelServerMessage, { type: "error" }>) => void
-  >();
 
   constructor(roomId: string) {
     this.roomId = roomId.trim().toUpperCase();
   }
 
-  isConnected(): boolean {
-    return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
-  }
-
-  getClockOffsetMs(): number {
-    return this.clockOffsetMs;
-  }
-
-  getServerNow(): number {
+  private getServerNow(): number {
     return Date.now() + this.clockOffsetMs;
   }
 
@@ -632,7 +523,6 @@ export class DuelRoomClient {
         }
       }
     }
-    this.emitConnectionChange(false);
   }
 
   join(options?: {
@@ -704,26 +594,8 @@ export class DuelRoomClient {
     this.send({ type: "rematch_decline" }, true);
   }
 
-  ping(): void {
-    this.send({ type: "ping", clientTime: Date.now() }, false);
-  }
-
   subscribe(listener: (msg: DuelServerMessage) => void): () => void {
     return subscribeToSet(this.messageListeners, listener);
-  }
-
-  onMessage(listener: (msg: DuelServerMessage) => void): () => void {
-    return this.subscribe(listener);
-  }
-
-  onConnectionChange(listener: (connected: boolean) => void): () => void {
-    return subscribeToSet(this.connectionListeners, listener);
-  }
-
-  onError(
-    listener: (msg: Extract<DuelServerMessage, { type: "error" }>) => void,
-  ): () => void {
-    return subscribeToSet(this.errorListeners, listener);
   }
 
   private clearReconnectTimer(): void {
@@ -769,13 +641,6 @@ export class DuelRoomClient {
       }
       if (!token) {
         this.connecting = false;
-        this.emitConnectionChange(false);
-        this.emitError({
-          type: "error",
-          code: "UNAUTHORIZED",
-          message: "Missing authentication token",
-          serverTime: Date.now(),
-        });
         return;
       }
 
@@ -788,7 +653,6 @@ export class DuelRoomClient {
         const isReconnect = this.reconnectAttempt > 0;
         this.connecting = false;
         this.reconnectAttempt = 0;
-        this.emitConnectionChange(true);
 
         if (isReconnect && this.lastJoinOptions) {
           const hasQueuedJoin = this.pendingQueue.some((m) => m.type === "join");
@@ -833,7 +697,6 @@ export class DuelRoomClient {
           this.ws = null;
         }
         this.connecting = false;
-        this.emitConnectionChange(false);
 
         if (event.code === 1008) {
           this.stopReconnect = true;
@@ -843,7 +706,6 @@ export class DuelRoomClient {
       };
     } catch {
       this.connecting = false;
-      this.emitConnectionChange(false);
       this.scheduleReconnect();
     }
   }
@@ -864,24 +726,9 @@ export class DuelRoomClient {
       if (msg.code === "ROOM_FULL" || msg.code === "UNAUTHORIZED") {
         this.stopReconnect = true;
       }
-      this.emitError(msg);
     }
 
     for (const listener of this.messageListeners) {
-      listener(msg);
-    }
-  }
-
-  private emitConnectionChange(connected: boolean): void {
-    for (const listener of this.connectionListeners) {
-      listener(connected);
-    }
-  }
-
-  private emitError(
-    msg: Extract<DuelServerMessage, { type: "error" }>,
-  ): void {
-    for (const listener of this.errorListeners) {
       listener(msg);
     }
   }

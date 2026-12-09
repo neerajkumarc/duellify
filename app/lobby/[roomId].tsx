@@ -382,25 +382,16 @@ export default function LobbyScreen() {
     };
 
     const handleShare = async () => {
+        const duelNames: Record<GameType, string> = {
+            math: "Math",
+            tug: "Math Tug of War",
+            quiz: "AI Quiz",
+            flags: "Flag Guessing",
+        };
         try {
             await Share.share({
-                title:
-                    activeGameType === "tug"
-                        ? "Math Tug of War Duel"
-                        : activeGameType === "quiz"
-                          ? "AI Quiz Duel"
-                          : activeGameType === "flags"
-                            ? "Flag Guessing Duel"
-                            : "Math Duel",
-                message: `Join my ${
-                    activeGameType === "tug"
-                        ? "Math Tug of War"
-                        : activeGameType === "quiz"
-                          ? "AI Quiz"
-                          : activeGameType === "flags"
-                            ? "Flag Guessing"
-                            : "Math"
-                } Duel! Room code: ${normalizedRoomId}\nOr tap this link to join: ${shareUrl}`,
+                title: `${duelNames[activeGameType]} Duel`,
+                message: `Join my ${duelNames[activeGameType]} Duel! Room code: ${normalizedRoomId}\nOr tap this link to join: ${shareUrl}`,
                 url: shareUrl,
             });
         } catch {}

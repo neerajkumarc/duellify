@@ -141,7 +141,7 @@ export function StreakScreen({
                 const daysCount = getDaysInMonth(currentYear, currentMonth);
                 const startOffset = getFirstDayOfMonth(currentYear, currentMonth);
 
-                const cells: Array<{ day: number | null; dateStr: string | null }> = [];
+                const cells: { day: number | null; dateStr: string | null }[] = [];
                 for (let i = 0; i < startOffset; i++) {
                   cells.push({ day: null, dateStr: null });
                 }

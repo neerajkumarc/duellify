@@ -143,6 +143,37 @@ export const ALLOWED_AVATAR_COLORS = [
   "blue",
 ] as const;
 
+export const PROFILE_COLUMNS =
+  "id, name, avatar_color, wins, losses, streak_count, last_game_played_at, streak_days, created_at, last_active_at";
+
+export function parseClampedInt(
+  raw: string | null,
+  defaultValue: number,
+  min: number,
+  max: number,
+): number {
+  if (raw === null || raw.trim() === "") {
+    return defaultValue;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) {
+    return defaultValue;
+  }
+  return Math.min(max, Math.max(min, parsed));
+}
+
+const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+export function generateRoomCode(): string {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  let code = "";
+  for (let i = 0; i < 8; i++) {
+    code += ROOM_CODE_ALPHABET[bytes[i] % ROOM_CODE_ALPHABET.length];
+  }
+  return code;
+}
+
 export function validateAvatarColor(raw: unknown): string | null {
   if (typeof raw !== "string") {
     return null;
