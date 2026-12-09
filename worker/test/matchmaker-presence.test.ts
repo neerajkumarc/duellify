@@ -128,6 +128,30 @@ describe("MatchmakerDO & PresenceHubDO", () => {
     expect(declined.challengeId).toBe(incoming2.challengeId);
     expect(declined.byProfileId).toBe(p2.profile.id);
 
+    // Flags challenge flow (regression: PresenceHub must accept "flags")
+    ws1.send({
+      type: "challenge_send",
+      toProfileId: p2.profile.id,
+      gameType: "flags",
+    });
+    const flagsIncoming = await ws2.waitForType("challenge_incoming");
+    expect(flagsIncoming.gameType).toBe("flags");
+    ws2.send({
+      type: "challenge_respond",
+      challengeId: flagsIncoming.challengeId,
+      fromProfileId: p1.profile.id,
+      accept: true,
+      gameType: "flags",
+    });
+    const [flagsAcc1, flagsAcc2] = await Promise.all([
+      ws1.waitForType("challenge_accepted"),
+      ws2.waitForType("challenge_accepted"),
+    ]);
+    expect(flagsAcc1.roomId).toBe(flagsAcc2.roomId);
+    expect(flagsAcc1.gameType).toBe("flags");
+    expect(flagsAcc1.isHost).toBe(true);
+    expect(flagsAcc2.isHost).toBe(false);
+
     ws1.close();
     ws2.close();
   });

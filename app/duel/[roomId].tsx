@@ -1459,11 +1459,12 @@ export default function DuelScreen() {
                             </Animated.View>
                         </View>
 
-                        {/* Options Grid */}
+                        {/* Options: flags use a single full-width column (long country
+                            names cramp in the 2-per-row grid math/quiz use) */}
                         <View
                             style={{
-                                flexDirection: "row",
-                                flexWrap: "wrap",
+                                flexDirection: activeGameType === "flags" ? "column" : "row",
+                                flexWrap: activeGameType === "flags" ? "nowrap" : "wrap",
                                 gap: spacing.md,
                                 justifyContent: "space-between",
                                 marginBottom: spacing.xxxl,
@@ -1487,7 +1488,10 @@ export default function DuelScreen() {
                                 }
 
                                 return (
-                                    <View key={`${questionIndex}-${i}`} style={{ width: "47%" }}>
+                                    <View
+                                        key={`${questionIndex}-${i}`}
+                                        style={{ width: activeGameType === "flags" ? "100%" : "47%" }}
+                                    >
                                         <AnswerButton
                                             label={option.toString()}
                                             state={state}

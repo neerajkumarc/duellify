@@ -486,7 +486,12 @@ export default function HomeScreen() {
         setIsSearchingMatch(false);
       }),
       presence.onError((msg) => {
-        if (msg.code === "PLAYER_OFFLINE" || msg.code === "CHALLENGE_NOT_FOUND") {
+        if (
+          msg.code === "PLAYER_OFFLINE" ||
+          msg.code === "CHALLENGE_NOT_FOUND" ||
+          msg.code === "INVALID_GAME_TYPE" ||
+          msg.code === "INVALID_CHALLENGE"
+        ) {
           alert(msg.message);
         } else if (msg.code === "MATCHMAKER_ERROR") {
           setIsSearchingMatch(false);
