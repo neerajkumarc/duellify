@@ -1,9 +1,15 @@
 module.exports = {
   globDirectory: 'dist/',
+  // NOTE: index.html is intentionally NOT precached. The SPA shell must be
+  // fetched from the network so a new deploy's hashed bundle is picked up
+  // immediately; precaching the HTML left stale shells (old bundle) active.
   globPatterns: [
-    '**/*.{js,html,css,png,jpg,svg,ico,json,ttf}'
+    '**/*.{js,css,png,jpg,svg,ico,json,ttf}'
   ],
   swDest: 'dist/sw.js',
+  skipWaiting: true,
+  clientsClaim: true,
+  cleanupOutdatedCaches: true,
   ignoreURLParametersMatching: [
     /^utm_/,
     /^fbclid$/
