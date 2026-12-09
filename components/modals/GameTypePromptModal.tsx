@@ -5,7 +5,7 @@ import { CTAButton } from "../Button";
 interface GameTypePromptModalProps {
   visible: boolean;
   targetUser: { name: string } | null;
-  onSelectGame: (gameType: "math" | "tug" | "quiz") => void;
+  onSelectGame: (gameType: "math" | "tug" | "quiz" | "flags") => void;
   onClose: () => void;
 }
 
@@ -65,6 +65,19 @@ export function GameTypePromptModal({ visible, targetUser, onSelectGame, onClose
               <Text style={[styles.gameSelectTag, { backgroundColor: colors.blue, color: colors.black }]}>AI POWERED</Text>
               <Text style={styles.gameSelectTitle}>🧠 AI TOPIC QUIZ</Text>
               <Text style={styles.gameSelectDesc}>CHALLENGE FRIEND ON ANY CUSTOM AI TOPIC</Text>
+            </View>
+          </TouchableOpacity>
+
+          {/* Flag Guessing Button Card */}
+          <TouchableOpacity
+            onPress={() => onSelectGame("flags")}
+            activeOpacity={0.8}
+            style={[styles.gameSelectCard, { borderColor: colors.yellow, marginTop: spacing.sm }]}
+          >
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.gameSelectTag, { backgroundColor: colors.yellow }]}>GEOGRAPHY</Text>
+              <Text style={styles.gameSelectTitle}>🌍 FLAG GUESSING</Text>
+              <Text style={styles.gameSelectDesc}>GUESS THE COUNTRY FROM ITS FLAG</Text>
             </View>
           </TouchableOpacity>
 

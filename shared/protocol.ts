@@ -1,4 +1,4 @@
-export type GameType = "math" | "tug" | "quiz";
+export type GameType = "math" | "tug" | "quiz" | "flags";
 export type RoomPhase = "lobby" | "countdown" | "playing" | "finished";
 export type PresenceStatus = "idle" | "in-lobby" | "in-game";
 export type RematchState = "none" | "requested" | "declined";
@@ -8,6 +8,7 @@ export const MODE_DURATION_MS: Record<GameType, number> = {
   math: 60_000,
   tug: 60_000,
   quiz: 180_000,
+  flags: 180_000,
 };
 
 export interface QuestionPayload {

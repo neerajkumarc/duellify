@@ -7,8 +7,15 @@ export interface QuizQuestion {
   answer: string;
 }
 
+const GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions";
+const GROQ_MODEL = "openai/gpt-oss-120b";
 const DEEPSEEK_API_URL = "https://api.deepseek.com/chat/completions";
+const DEEPSEEK_MODEL = "deepseek-chat";
 const REQUEST_TIMEOUT_MS = 20_000;
+
+type GenerateQuizResult =
+  | { ok: true; questions: QuizQuestion[] }
+  | { ok: false; error: string; status: number };
 
 function stripMarkdownFences(text: string): string {
   const trimmed = text.trim();
@@ -70,7 +77,7 @@ function validateQuizQuestions(raw: unknown): QuizQuestion[] | null {
   return validated;
 }
 
-function buildDeepSeekPrompt(topic: string, count: number): string {
+function buildQuizPrompt(topic: string, count: number): string {
   return [
     `Generate ${count} engaging, accurate multiple-choice trivia/quiz questions about "${topic}".`,
     "Return ONLY valid JSON with this exact structure:",
@@ -83,13 +90,112 @@ function buildDeepSeekPrompt(topic: string, count: number): string {
   ].join("\n");
 }
 
+async function generateQuestionsViaChatProvider(args: {
+  url: string;
+  apiKey: string;
+  model: string;
+  topic: string;
+  count: number;
+}): Promise<GenerateQuizResult> {
+  const { url, apiKey, model, topic, count } = args;
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        response_format: { type: "json_object" },
+        temperature: 0.7,
+        messages: [
+          {
+            role: "system",
+            content:
+              "You are a quiz question generator. Always respond with strict valid JSON matching the requested schema.",
+          },
+          {
+            role: "user",
+            content: buildQuizPrompt(topic, count),
+          },
+        ],
+      }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+
+    if (!response.ok) {
+      return {
+        ok: false,
+        error: "Quiz generation provider returned an error",
+        status: 502,
+      };
+    }
+
+    const payload = (await response.json()) as {
+      choices?: Array<{ message?: { content?: unknown } }>;
+    };
+    const rawContent = payload?.choices?.[0]?.message?.content;
+    if (typeof rawContent !== "string" || !rawContent.trim()) {
+      return {
+        ok: false,
+        error: "Empty response from quiz generation provider",
+        status: 502,
+      };
+    }
+
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(stripMarkdownFences(rawContent));
+    } catch {
+      return {
+        ok: false,
+        error: "Malformed JSON returned by quiz generation provider",
+        status: 502,
+      };
+    }
+
+    const rawQuestions =
+      parsedJson !== null &&
+      typeof parsedJson === "object" &&
+      !Array.isArray(parsedJson)
+        ? (parsedJson as { questions?: unknown }).questions
+        : null;
+
+    const questions = validateQuizQuestions(rawQuestions);
+    if (!questions) {
+      return {
+        ok: false,
+        error: "Invalid quiz questions returned by provider",
+        status: 502,
+      };
+    }
+
+    return { ok: true, questions };
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.name === "TimeoutError" || err.name === "AbortError")
+    ) {
+      return {
+        ok: false,
+        error: "Quiz generation timed out",
+        status: 504,
+      };
+    }
+    return {
+      ok: false,
+      error: "Failed to contact quiz generation provider",
+      status: 502,
+    };
+  }
+}
+
 export async function generateQuizQuestions(
   topic: string,
   count: number,
   env: Env,
-): Promise<
-  { ok: true; questions: QuizQuestion[] } | { ok: false; error: string; status: number }
-> {
+): Promise<GenerateQuizResult> {
   const trimmedTopic = typeof topic === "string" ? topic.trim() : "";
   if (trimmedTopic.length < 1 || trimmedTopic.length > 60) {
     return {
@@ -105,101 +211,28 @@ export async function generateQuizQuestions(
       : 15;
   const clampedCount = Math.min(30, Math.max(5, parsedCount));
 
+  const groqKey = env.GROQ_API_KEY?.trim();
   const deepseekKey = env.DEEPSEEK_API_KEY?.trim();
   const quizBackendUrl = env.QUIZ_BACKEND_URL?.trim();
 
+  if (groqKey) {
+    return generateQuestionsViaChatProvider({
+      url: GROQ_API_URL,
+      apiKey: groqKey,
+      model: GROQ_MODEL,
+      topic: trimmedTopic,
+      count: clampedCount,
+    });
+  }
+
   if (deepseekKey) {
-    try {
-      const response = await fetch(DEEPSEEK_API_URL, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${deepseekKey}`,
-        },
-        body: JSON.stringify({
-          model: "deepseek-chat",
-          response_format: { type: "json_object" },
-          temperature: 0.7,
-          messages: [
-            {
-              role: "system",
-              content:
-                "You are a quiz question generator. Always respond with strict valid JSON matching the requested schema.",
-            },
-            {
-              role: "user",
-              content: buildDeepSeekPrompt(trimmedTopic, clampedCount),
-            },
-          ],
-        }),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-
-      if (!response.ok) {
-        return {
-          ok: false,
-          error: "Quiz generation provider returned an error",
-          status: 502,
-        };
-      }
-
-      const payload = (await response.json()) as {
-        choices?: Array<{ message?: { content?: unknown } }>;
-      };
-      const rawContent = payload?.choices?.[0]?.message?.content;
-      if (typeof rawContent !== "string" || !rawContent.trim()) {
-        return {
-          ok: false,
-          error: "Empty response from quiz generation provider",
-          status: 502,
-        };
-      }
-
-      let parsedJson: unknown;
-      try {
-        parsedJson = JSON.parse(stripMarkdownFences(rawContent));
-      } catch {
-        return {
-          ok: false,
-          error: "Malformed JSON returned by quiz generation provider",
-          status: 502,
-        };
-      }
-
-      const rawQuestions =
-        parsedJson !== null &&
-        typeof parsedJson === "object" &&
-        !Array.isArray(parsedJson)
-          ? (parsedJson as { questions?: unknown }).questions
-          : null;
-
-      const questions = validateQuizQuestions(rawQuestions);
-      if (!questions) {
-        return {
-          ok: false,
-          error: "Invalid quiz questions returned by provider",
-          status: 502,
-        };
-      }
-
-      return { ok: true, questions };
-    } catch (err) {
-      if (
-        err instanceof Error &&
-        (err.name === "TimeoutError" || err.name === "AbortError")
-      ) {
-        return {
-          ok: false,
-          error: "Quiz generation timed out",
-          status: 504,
-        };
-      }
-      return {
-        ok: false,
-        error: "Failed to contact quiz generation provider",
-        status: 502,
-      };
-    }
+    return generateQuestionsViaChatProvider({
+      url: DEEPSEEK_API_URL,
+      apiKey: deepseekKey,
+      model: DEEPSEEK_MODEL,
+      topic: trimmedTopic,
+      count: clampedCount,
+    });
   }
 
   if (quizBackendUrl) {
@@ -269,7 +302,8 @@ export async function generateQuizQuestions(
 
   return {
     ok: false,
-    error: "Quiz generation is not configured",
+    error:
+      "Quiz generation is not configured: set GROQ_API_KEY, DEEPSEEK_API_KEY, or QUIZ_BACKEND_URL",
     status: 503,
   };
 }

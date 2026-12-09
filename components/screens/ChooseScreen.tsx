@@ -21,7 +21,7 @@ interface ChooseScreenProps {
   myProfile: Profile | null;
   pendingCount: number;
   onlineProfiles: OnlineProfileItem[];
-  setSelectedGame: (game: "math" | "tug" | "quiz") => void;
+  setSelectedGame: (game: "math" | "tug" | "quiz" | "flags") => void;
   setSelectedUser: (user: OnlineProfileItem) => void;
   setShowUserModal: (val: boolean) => void;
   setScreenState: (screen: "onboarding" | "choose" | "duel-options" | "friends-list" | "leaderboard" | "streak") => void;
@@ -310,16 +310,26 @@ export function ChooseScreen({
 
         {/* Flag Guessing Card */}
         <Animated.View entering={FadeInDown.delay(200).springify()}>
-          <View style={[styles.card, { backgroundColor: colors.offwhite, opacity: 0.8, marginBottom: 0 }]}>
+          <TouchableOpacity
+            onPress={() => {
+              setSelectedGame("flags");
+              setScreenState("duel-options");
+            }}
+            activeOpacity={0.8}
+            style={[styles.card, { backgroundColor: colors.white, marginBottom: 0 }]}
+          >
             <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginBottom: spacing.md }}>
               <View style={{ flex: 1 }}>
-                <Text style={[styles.cardTag, { backgroundColor: colors.purple }]}>COMING SOON</Text>
+                <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap", marginBottom: spacing.xs }}>
+                  <Text style={[styles.cardTag, { backgroundColor: colors.purple, marginBottom: 0 }]}>GEOGRAPHY</Text>
+                  <Text style={[styles.cardTag, { backgroundColor: colors.green, marginBottom: 0 }]}>NEW</Text>
+                </View>
                 <Text style={styles.cardTitle}>FLAG GUESSING</Text>
                 <Text style={styles.cardSubtitle}>IDENTIFY FLAGS FROM AROUND THE WORLD</Text>
               </View>
               <Text style={{ fontSize: 48 }}>🌍</Text>
             </View>
-          </View>
+          </TouchableOpacity>
         </Animated.View>
 
         {/* Custom Topic Card */}

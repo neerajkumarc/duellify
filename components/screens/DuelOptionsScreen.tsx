@@ -5,7 +5,7 @@ import { CTAButton } from "../Button";
 
 interface DuelOptionsScreenProps {
   visible: boolean;
-  selectedGame: "math" | "tug" | "quiz";
+  selectedGame: "math" | "tug" | "quiz" | "flags";
   pendingCount: number;
   joinCode: string;
   setJoinCode: (code: string) => void;
@@ -50,16 +50,16 @@ export function DuelOptionsScreen({
 
         <Animated.View entering={FadeIn.springify()} style={{ marginBottom: spacing.md }}>
           <Text style={[styles.title, { color: colors.white, fontSize: 36, lineHeight: 36 }]}>
-            {selectedGame === "tug" ? "PLAY TUG" : selectedGame === "quiz" ? "PLAY AI" : "PLAY MATH"}
+            {selectedGame === "tug" ? "PLAY TUG" : selectedGame === "quiz" ? "PLAY AI" : selectedGame === "flags" ? "PLAY FLAGS" : "PLAY MATH"}
           </Text>
-          <Text style={[styles.title, { color: selectedGame === "tug" ? colors.orange : selectedGame === "quiz" ? colors.blue : colors.purple, fontSize: 48, lineHeight: 48 }]}>
-            {selectedGame === "tug" ? "OF WAR 🪢" : selectedGame === "quiz" ? "TOPIC QUIZ 🧠" : "DUEL ⚔️"}
+          <Text style={[styles.title, { color: selectedGame === "tug" ? colors.orange : selectedGame === "quiz" ? colors.blue : selectedGame === "flags" ? colors.yellow : colors.purple, fontSize: 48, lineHeight: 48 }]}>
+            {selectedGame === "tug" ? "OF WAR 🪢" : selectedGame === "quiz" ? "TOPIC QUIZ 🧠" : selectedGame === "flags" ? "GUESSING 🌍" : "DUEL ⚔️"}
           </Text>
         </Animated.View>
 
         <Animated.View entering={FadeIn.springify()} style={{ gap: spacing.md }}>
-          {/* Quick Match Card - Disabled for Custom Topic / Quiz */}
-          {selectedGame !== "quiz" && (
+          {/* Quick Match Card - Disabled for Custom Topic / Quiz / Flags */}
+          {selectedGame !== "quiz" && selectedGame !== "flags" && (
             <View style={[styles.card, { backgroundColor: colors.white, padding: spacing.md }]}>
               <Text style={styles.cardTag}>AUTOMATED</Text>
               <Text style={[styles.cardTitle, { fontSize: 28, marginBottom: spacing.xs }]}>⚡ QUICK MATCH</Text>

@@ -13,6 +13,7 @@ import {
   type RematchState,
   type RoomPhase,
 } from "../../../shared/protocol";
+import { generateFlagQuestions } from "../../../shared/flags";
 import { generateQuizQuestions } from "../routes/quiz";
 import {
   clampTzOffsetMinutes,
@@ -97,7 +98,14 @@ interface SocketAttachment {
 }
 
 function isValidGameType(value: unknown): value is GameType {
-  return value === "math" || value === "tug" || value === "quiz";
+  return value === "math" || value === "tug" || value === "quiz" || value === "flags";
+}
+
+// Modes whose questions are pre-generated and stored in the `questions`
+// table (quiz via external generation, flags via local generation),
+// rather than derived deterministically from the seed on the fly (math/tug).
+function isStoredQuestionMode(gameType: string): boolean {
+  return gameType === "quiz" || gameType === "flags";
 }
 
 function clampQuestionCount(value: unknown, fallback: number): number {
@@ -246,11 +254,31 @@ export class DuelRoom extends DurableObject<Env> {
     return (host?.pull_count ?? 0) - (guest?.pull_count ?? 0);
   }
 
+  // Persist pre-generated questions into the `questions` table, replacing
+  // any questions from a previous match. Returns the number stored.
+  private persistQuestions(
+    questions: Array<{ expression: string; options: string[]; answer: string }>,
+  ): number {
+    this.ctx.storage.sql.exec("DELETE FROM questions");
+    for (let i = 0; i < questions.length; i++) {
+      const q = questions[i];
+      this.ctx.storage.sql.exec(
+        `INSERT INTO questions (idx, expression, options_json, correct_answer)
+         VALUES (?1, ?2, ?3, ?4)`,
+        i,
+        q.expression,
+        JSON.stringify(q.options),
+        q.answer,
+      );
+    }
+    return questions.length;
+  }
+
   private buildQuestionPayload(
     meta: RoomMetaRow,
     index: number,
   ): QuestionPayload | null {
-    if (meta.game_type === "quiz") {
+    if (isStoredQuestionMode(meta.game_type)) {
       if (index >= meta.question_count) {
         return null;
       }
@@ -289,7 +317,7 @@ export class DuelRoom extends DurableObject<Env> {
     let currentQuestion: QuestionPayload | null = null;
     if (meta.phase === "playing") {
       if (
-        meta.game_type !== "quiz" ||
+        !isStoredQuestionMode(meta.game_type) ||
         forPlayer.questions_answered < meta.question_count
       ) {
         currentQuestion = this.buildQuestionPayload(
@@ -923,6 +951,26 @@ export class DuelRoom extends DurableObject<Env> {
         return true;
       }
 
+      if (nextGameType === "flags") {
+        // Flags questions are generated locally and deterministically from
+        // the room seed — no external fetch and no generating_quiz broadcast.
+        const storedQuestions = generateFlagQuestions(nextCount, meta.seed);
+        const actualCount = this.persistQuestions(storedQuestions);
+
+        this.ctx.storage.sql.exec(
+          `UPDATE room_meta
+           SET game_type = ?1, quiz_topic = ?2, question_count = ?3,
+               last_activity_at = ?4
+           WHERE id = 1`,
+          nextGameType,
+          nextTopic,
+          actualCount,
+          now,
+        );
+        await this.transitionToCountdown(now);
+        return false;
+      }
+
       this.ctx.storage.sql.exec(
         `UPDATE room_meta
          SET game_type = ?1, quiz_topic = ?2, question_count = ?3
@@ -1125,13 +1173,13 @@ export class DuelRoom extends DurableObject<Env> {
     }
 
     if (
-      meta.game_type === "quiz" &&
+      isStoredQuestionMode(meta.game_type) &&
       player.questions_answered >= meta.question_count
     ) {
       this.sendError(
         ws,
         "QUIZ_ALREADY_FINISHED",
-        "All quiz questions have already been answered",
+        "All questions have already been answered",
         now,
       );
       return;
@@ -1140,7 +1188,7 @@ export class DuelRoom extends DurableObject<Env> {
     let correctAnswer: number | string;
     let isCorrect: boolean;
 
-    if (meta.game_type === "quiz") {
+    if (isStoredQuestionMode(meta.game_type)) {
       const rows = this.ctx.storage.sql
         .exec<Pick<QuizQuestionRow, "correct_answer">>(
           "SELECT correct_answer FROM questions WHERE idx = ?1",
@@ -1265,7 +1313,7 @@ export class DuelRoom extends DurableObject<Env> {
       return;
     }
 
-    if (meta.game_type === "quiz") {
+    if (isStoredQuestionMode(meta.game_type)) {
       const allFinished =
         updatedPlayers.length > 0 &&
         updatedPlayers.every(
@@ -1370,6 +1418,25 @@ export class DuelRoom extends DurableObject<Env> {
 
       const nextSeed = (meta.seed + REMATCH_SEED_PRIME) % SEED_MODULUS;
       const nextRematchCount = meta.rematch_count + 1;
+
+      if (meta.game_type === "flags") {
+        // Flags rematch questions are generated locally from the next seed
+        // — no external fetch and no generating_quiz broadcast.
+        const storedQuestions = generateFlagQuestions(
+          meta.question_count,
+          nextSeed,
+        );
+        const actualCount = this.persistQuestions(storedQuestions);
+        this.ctx.storage.sql.exec(
+          "UPDATE room_meta SET question_count = ?1 WHERE id = 1",
+          actualCount,
+        );
+        await this.transitionToCountdown(now, {
+          nextSeed,
+          nextRematchCount,
+        });
+        return;
+      }
 
       if (meta.game_type === "quiz") {
         this.ctx.storage.sql.exec(

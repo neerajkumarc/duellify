@@ -105,7 +105,7 @@ export default function HomeScreen() {
   const [showScanner, setShowScanner] = useState(false);
   const [scanned, setScanned] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
-  const [selectedGame, setSelectedGame] = useState<"math" | "tug" | "quiz">("math");
+  const [selectedGame, setSelectedGame] = useState<"math" | "tug" | "quiz" | "flags">("math");
 
   // Game challenge contextual states
   const [cameFromGameSelection, setCameFromGameSelection] = useState(false);
@@ -620,7 +620,7 @@ export default function HomeScreen() {
   // Matchmaking (Quick Match) via PresenceHubDO -> MatchmakerDO.
   // Navigation happens in the onQuickMatchFound listener above.
   const handleQuickMatch = () => {
-    if (selectedGame === "quiz") return;
+    if (selectedGame === "quiz" || selectedGame === "flags") return;
     setIsSearchingMatch(true);
     getSharedPresenceClient().joinQuickMatch(selectedGame as "math" | "tug");
   };

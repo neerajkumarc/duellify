@@ -36,7 +36,7 @@ import { colors, layout, spacing } from "../../constants/theme";
 import { CTAButton } from "../../components/Button";
 
 function parseGameType(raw?: string): GameType {
-    if (raw === "tug" || raw === "quiz" || raw === "math") {
+    if (raw === "tug" || raw === "quiz" || raw === "math" || raw === "flags") {
         return raw;
     }
     return "math";
@@ -257,7 +257,8 @@ export default function LobbyScreen() {
                 paramIsHost && initialParamGameType === "quiz"
                     ? "General Knowledge"
                     : undefined,
-            questionCount: paramIsHost && initialParamGameType === "quiz" ? 15 : undefined,
+            questionCount:
+                paramIsHost && (initialParamGameType === "quiz" || initialParamGameType === "flags") ? 15 : undefined,
         });
 
         return () => {
@@ -282,17 +283,21 @@ export default function LobbyScreen() {
         router,
     ]);
 
-    // Debounced sync of quiz topic & questionCount changes from Host -> DuelRoom DO
+    // Debounced sync of quiz topic / flag questionCount changes from Host -> DuelRoom DO
     useEffect(() => {
-        if (!effectiveIsHost || activeGameType !== "quiz" || !hasEditedConfigRef.current) {
+        if (!effectiveIsHost || (activeGameType !== "quiz" && activeGameType !== "flags") || !hasEditedConfigRef.current) {
             return;
         }
         const timer = setTimeout(() => {
-            clientRef.current?.updateConfig({
-                gameType: "quiz",
-                quizTopic: topicInput.trim() || "General Knowledge",
-                questionCount,
-            });
+            clientRef.current?.updateConfig(
+                activeGameType === "quiz"
+                    ? {
+                          gameType: "quiz",
+                          quizTopic: topicInput.trim() || "General Knowledge",
+                          questionCount,
+                      }
+                    : { gameType: "flags", questionCount }
+            );
         }, 200);
         return () => clearTimeout(timer);
     }, [topicInput, questionCount, effectiveIsHost, activeGameType]);
@@ -341,7 +346,8 @@ export default function LobbyScreen() {
         clientRef.current.startGame({
             gameType: activeGameType,
             quizTopic: activeGameType === "quiz" ? resolvedTopic : undefined,
-            questionCount: activeGameType === "quiz" ? questionCount : undefined,
+            questionCount:
+                activeGameType === "quiz" || activeGameType === "flags" ? questionCount : undefined,
         });
     }, [userName, activeGameType, topicInput, questionCount]);
 
@@ -383,13 +389,17 @@ export default function LobbyScreen() {
                         ? "Math Tug of War Duel"
                         : activeGameType === "quiz"
                           ? "AI Quiz Duel"
-                          : "Math Duel",
+                          : activeGameType === "flags"
+                            ? "Flag Guessing Duel"
+                            : "Math Duel",
                 message: `Join my ${
                     activeGameType === "tug"
                         ? "Math Tug of War"
                         : activeGameType === "quiz"
                           ? "AI Quiz"
-                          : "Math"
+                          : activeGameType === "flags"
+                            ? "Flag Guessing"
+                            : "Math"
                 } Duel! Room code: ${normalizedRoomId}\nOr tap this link to join: ${shareUrl}`,
                 url: shareUrl,
             });
@@ -512,13 +522,15 @@ export default function LobbyScreen() {
                             ? "TUG OF WAR LOBBY"
                             : activeGameType === "quiz"
                               ? "AI QUIZ LOBBY"
-                              : "MATH DUEL LOBBY"}
+                              : activeGameType === "flags"
+                                ? "FLAG GUESSING LOBBY"
+                                : "MATH DUEL LOBBY"}
                     </Text>
                 </Animated.View>
             </View>
 
-            {/* Topic Selection & Length Card (Only for Quiz mode) */}
-            {activeGameType === "quiz" && (
+            {/* Topic Selection & Length Card (Quiz topic / Flags setup) */}
+            {(activeGameType === "quiz" || activeGameType === "flags") && (
                 <Animated.View
                     entering={FadeInDown.delay(150).duration(400)}
                     style={{ width: "100%", maxWidth: 360, marginBottom: spacing.lg }}
@@ -531,9 +543,19 @@ export default function LobbyScreen() {
                     >
                         {/* Topic Header */}
                         <Text style={{ fontFamily: "Anton_400Regular", color: colors.black, fontSize: 16 }}>
-                            {effectiveIsHost ? "🧠 SET QUIZ TOPIC" : "🧠 QUIZ TOPIC"}
+                            {activeGameType === "flags"
+                                ? "🌍 FLAG GUESSING"
+                                : effectiveIsHost
+                                  ? "🧠 SET QUIZ TOPIC"
+                                  : "🧠 QUIZ TOPIC"}
                         </Text>
-                        {effectiveIsHost ? (
+                        {activeGameType === "flags" ? (
+                            <View style={styles.topicDisplayContainer}>
+                                <Text style={styles.topicDisplayText}>
+                                    GUESS THE COUNTRY FROM ITS FLAG 🏳️
+                                </Text>
+                            </View>
+                        ) : effectiveIsHost ? (
                             <View style={{ gap: 8 }}>
                                 <TextInput
                                     value={topicInput}

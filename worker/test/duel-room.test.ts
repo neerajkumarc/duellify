@@ -1,5 +1,6 @@
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { generateFlagQuestions } from "../../shared/flags";
 import { generateQuestion, roomIdToSeed } from "../../shared/math";
 import type { DuelServerMessage } from "../../shared/protocol";
 import {
@@ -309,6 +310,125 @@ describe("DuelRoom Durable Object", () => {
     const end2 = await ws2.waitForType("match_end");
     expect(end1.reason).toBe("quiz_complete");
     expect(end2.reason).toBe("quiz_complete");
+    expect(end1.winnerId).toBe(p1.profile.id);
+
+    ws1.close();
+    ws2.close();
+  });
+
+  it("runs Flags mode with local generation, hides answers, and ends on quiz_complete", async () => {
+    const roomId = "FLAGS123";
+    const p1 = await createTestProfile("FlagsHost");
+    const p2 = await createTestProfile("FlagsGuest");
+
+    // The DO seeds flags generation from the room id, mirroring join/start.
+    const seed = roomIdToSeed(roomId) || 1;
+    const flagQuestions = generateFlagQuestions(15, seed);
+    expect(flagQuestions).toHaveLength(15);
+    for (const q of flagQuestions) {
+      expect(q.expression.length).toBeGreaterThan(0);
+      expect(q.options).toHaveLength(4);
+      expect(q.options).toContain(q.answer);
+    }
+
+    const ws1 = await connectWs<DuelServerMessage>(
+      `/ws/room/${roomId}`,
+      p1.token
+    );
+    await ws1.waitForType("room_state");
+
+    const ws2 = await connectWs<DuelServerMessage>(
+      `/ws/room/${roomId}`,
+      p2.token
+    );
+    await ws2.waitForType("room_state");
+
+    const stub = env.DUEL_ROOM.get(env.DUEL_ROOM.idFromName(roomId));
+    await runInDurableObject(stub, async () => {
+      // Flags questions are generated locally — no external fetch allowed.
+      vi.spyOn(globalThis, "fetch").mockRejectedValue(
+        new Error("flags mode must not fetch externally")
+      );
+    });
+
+    ws1.send({
+      type: "start_game",
+      gameType: "flags",
+      questionCount: 15,
+    });
+
+    // No generating_quiz phase for flags: generation is synchronous/local.
+    await ws1.waitForType("game_starting");
+    await ws2.waitForType("game_starting");
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    const firstQ1 = await ws1.waitForType("question");
+    const firstQ2 = await ws2.waitForType("question");
+    assertNoAnswerLeak(firstQ1);
+    assertNoAnswerLeak(firstQ2);
+    expect(firstQ1.question.expression).toBe(flagQuestions[0].expression);
+    expect(firstQ2.question.expression).toBe(flagQuestions[0].expression);
+    // Flag emoji: a regional-indicator pair, or a subdivision black flag.
+    expect(
+      /\p{Regional_Indicator}{2}/u.test(firstQ1.question.expression) ||
+        firstQ1.question.expression.includes("\u{1F3F4}")
+    ).toBe(true);
+    expect(firstQ1.question.options).toHaveLength(4);
+    expect([...firstQ1.question.options].sort()).toEqual(
+      [...flagQuestions[0].options].sort()
+    );
+
+    // Verify room_state mid-match never leaks answers
+    ws2.send({ type: "join" });
+    const midState = await ws2.waitForType("room_state");
+    assertNoAnswerLeak(midState);
+
+    for (let i = 0; i < 15; i++) {
+      if (i > 0) {
+        // Clear rate limit timestamps cleanly to keep test fast while testing all 15 questions
+        await runInDurableObject(stub, async (_instance, state) => {
+          state.storage.sql.exec("UPDATE players SET last_answer_at = 0");
+        });
+      }
+      ws1.send({
+        type: "answer",
+        questionIndex: i,
+        selectedOption: flagQuestions[i].answer,
+      });
+      const res1 = await ws1.waitForType("answer_result");
+      expect(res1.correct).toBe(true);
+      if (i === 0) {
+        expect(res1.score).toBe(10);
+      }
+      if (i < 14) {
+        const nextQ = await ws1.waitForType("question");
+        assertNoAnswerLeak(nextQ);
+        expect(nextQ.question.options).toHaveLength(4);
+      }
+
+      const wrongOption =
+        flagQuestions[i].options.find((o) => o !== flagQuestions[i].answer) ??
+        flagQuestions[i].options[1];
+      ws2.send({
+        type: "answer",
+        questionIndex: i,
+        selectedOption: i === 0 ? wrongOption : flagQuestions[i].answer,
+      });
+      const res2 = await ws2.waitForType("answer_result");
+      if (i === 0) {
+        expect(res2.correct).toBe(false);
+      }
+      if (i < 14) {
+        await ws2.waitForType("question");
+      }
+    }
+
+    const end1 = await ws1.waitForType("match_end");
+    const end2 = await ws2.waitForType("match_end");
+    expect(end1.reason).toBe("quiz_complete");
+    expect(end2.reason).toBe("quiz_complete");
+    expect(end1.tied).toBe(false);
     expect(end1.winnerId).toBe(p1.profile.id);
 
     ws1.close();

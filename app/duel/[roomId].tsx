@@ -32,7 +32,7 @@ import { CTAButton, AnswerButton } from "../../components/Button";
 const TUG_WIN_THRESHOLD = 5;
 
 function parseGameType(raw?: string): GameType {
-    if (raw === "tug" || raw === "quiz" || raw === "math") {
+    if (raw === "tug" || raw === "quiz" || raw === "math" || raw === "flags") {
         return raw;
     }
     return "math";
@@ -91,7 +91,8 @@ export default function DuelScreen() {
     const [activeGameType, setActiveGameType] = useState<GameType>(initialGameType);
     const [quizTopic, setQuizTopic] = useState<string>(paramQuizTopic || "General Knowledge");
     const [totalQuestions, setTotalQuestions] = useState<number>(
-        Number(paramQuestionCount) || (initialGameType === "quiz" ? 15 : 999)
+        Number(paramQuestionCount) ||
+        (initialGameType === "quiz" || initialGameType === "flags" ? 15 : 999)
     );
 
     // Timing & Phase
@@ -225,7 +226,7 @@ export default function DuelScreen() {
                     activeGameTypeRef.current = msg.gameType;
                     setQuizTopic(msg.quizTopic || "General Knowledge");
                     setTotalQuestions(
-                        msg.gameType === "quiz" ? msg.questionCount || 15 : 999
+                        msg.gameType === "quiz" || msg.gameType === "flags" ? msg.questionCount || 15 : 999
                     );
                     setIsGeneratingRematch(msg.isGenerating);
 
@@ -320,7 +321,7 @@ export default function DuelScreen() {
                     activeGameTypeRef.current = msg.gameType;
                     setQuizTopic(msg.quizTopic || "General Knowledge");
                     setTotalQuestions(
-                        msg.gameType === "quiz" ? msg.questionCount || 15 : 999
+                        msg.gameType === "quiz" || msg.gameType === "flags" ? msg.questionCount || 15 : 999
                     );
 
                     setStartTimeState(msg.startedAt);
@@ -518,7 +519,7 @@ export default function DuelScreen() {
             gameType: initialGameType,
             quizTopic: initialGameType === "quiz" ? paramQuizTopic : undefined,
             questionCount:
-                initialGameType === "quiz" && paramQuestionCount
+                (initialGameType === "quiz" || initialGameType === "flags") && paramQuestionCount
                     ? Number(paramQuestionCount)
                     : undefined,
         });
@@ -689,7 +690,9 @@ export default function DuelScreen() {
                         textAlign: "center",
                     }}
                 >
-                    Fetching new questions for &quot;{quizTopic}&quot;
+                    {activeGameType === "flags"
+                        ? "Preparing flag questions... 🌍"
+                        : `Fetching new questions for "${quizTopic}"`}
                 </Text>
             </View>
         );
@@ -1222,7 +1225,8 @@ export default function DuelScreen() {
                 )}
 
                 {/* Waiting Screen (When user finished all finite questions ahead of opponent) */}
-                {activeGameType === "quiz" && questionsAnswered >= totalQuestions ? (
+                {(activeGameType === "quiz" || activeGameType === "flags") &&
+                questionsAnswered >= totalQuestions ? (
                     <View style={{ flex: 1, justifyContent: "center", alignItems: "center", paddingVertical: spacing.md }}>
                         {/* Animated Finish Banner */}
                         <Animated.View entering={zoomInEntering300} style={{ alignItems: "center", marginBottom: spacing.xl }}>
@@ -1294,7 +1298,7 @@ export default function DuelScreen() {
                                     letterSpacing: 1,
                                 }}
                             >
-                                🏎️ LIVE QUIZ RACE TRACK
+                                {activeGameType === "flags" ? "🏁 LIVE FLAG RACE TRACK" : "🏎️ LIVE QUIZ RACE TRACK"}
                             </Text>
 
                             {/* Lane 1: YOU */}
@@ -1442,7 +1446,8 @@ export default function DuelScreen() {
                                     <Text
                                         style={{
                                             fontFamily: "Anton_400Regular",
-                                            fontSize: activeGameType === "quiz" ? 24 : 64,
+                                            fontSize:
+                                                activeGameType === "flags" ? 96 : activeGameType === "quiz" ? 24 : 64,
                                             color: colors.black,
                                             textAlign: "center",
                                             paddingHorizontal: activeGameType === "quiz" ? spacing.md : 0,
