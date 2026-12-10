@@ -9,8 +9,8 @@ import {
   BALL_R,
   WIN_SCORE,
   type PongSide,
-} from "../shared/pong";
-import { colors, layout, spacing } from "../constants/theme";
+} from "../../shared/pong";
+import { colors, layout, spacing } from "../../constants/theme";
 
 const PADDLE_W_PCT = (PADDLE_W / COURT_W) * 100;
 const PADDLE_H_PCT = (PADDLE_H / COURT_H) * 100;

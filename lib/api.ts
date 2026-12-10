@@ -355,17 +355,3 @@ export async function createRoom(gameType?: string): Promise<{ roomId: string }>
   });
 }
 
-export async function claimLegacyProfile(
-  profileId: string,
-): Promise<{ profile: Profile; token: string }> {
-  const data = await apiFetch<{ profile: Profile; token: string }>(
-    "/api/auth/claim-legacy",
-    {
-      method: "POST",
-      auth: false,
-      body: JSON.stringify({ profileId }),
-    },
-  );
-  await persistSession(data.profile, data.token);
-  return data;
-}

@@ -2,6 +2,8 @@ import { View, Text, ScrollView, TextInput, TouchableOpacity, ActivityIndicator,
 import Animated, { FadeIn } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, layout, spacing } from "../../constants/theme";
+import { BackButton } from "../ui/BackButton";
+import { Avatar } from "../ui/Avatar";
 import type { FriendSummary, FriendshipEntry, Profile } from "../../lib/api";
 
 type FriendScreenUser = Profile | FriendSummary;
@@ -47,7 +49,7 @@ export function FriendsListScreen({
 
   return (
     <View style={{ flex: 1, paddingHorizontal: layout.screenPaddingH, paddingTop: spacing.xl }}>
-      <TouchableOpacity
+      <BackButton
         onPress={() => {
           if (cameFromGameSelection) {
             setScreenState("duel-options");
@@ -55,10 +57,8 @@ export function FriendsListScreen({
             setScreenState("choose");
           }
         }}
-        style={[styles.backButton, { marginBottom: spacing.md }]}
-      >
-        <Text style={styles.backButtonText}>← BACK</Text>
-      </TouchableOpacity>
+        style={{ marginBottom: spacing.md }}
+      />
 
       <Animated.View entering={FadeIn.springify()} style={{ marginBottom: spacing.md }}>
         <Text style={[styles.title, { color: colors.white, fontSize: 36, lineHeight: 36 }]}>
@@ -129,9 +129,7 @@ export function FriendsListScreen({
                   const friendState = getFriendship(user.id);
                   return (
                     <View key={user.id} style={[styles.friendCard, { backgroundColor: colors.white }]}>
-                      <View style={[styles.friendAvatar, { backgroundColor: colors[user.avatarColor as keyof typeof colors] || colors.green }]}>
-                        <Text style={styles.friendAvatarText}>{user.name.charAt(0).toUpperCase()}</Text>
-                      </View>
+                      <Avatar name={user.name} colorKey={user.avatarColor} />
                       <View style={{ flex: 1 }}>
                         <Text style={[styles.friendName, { color: colors.black }]}>{user.name}</Text>
                         <Text style={[styles.friendStatusText, { color: colors.black + "80" }]}>
@@ -218,11 +216,7 @@ export function FriendsListScreen({
               <View style={{ gap: spacing.sm }}>
                 {pendingRequests.map((req) => (
                   <View key={req.id} style={[styles.friendCard, { backgroundColor: colors.purple }]}>
-                    <View style={[styles.friendAvatar, { backgroundColor: colors[req.profile.avatarColor as keyof typeof colors] || colors.green }]}>
-                      <Text style={styles.friendAvatarText}>
-                        {req.profile.name?.charAt(0).toUpperCase() || "?"}
-                      </Text>
-                    </View>
+                    <Avatar name={req.profile.name || "Player"} colorKey={req.profile.avatarColor} />
                     <View style={{ flex: 1 }}>
                       <Text style={styles.friendName}>{req.profile.name || "Player"}</Text>
                       <Text style={styles.friendStatusText}>Sent you a friend request!</Text>
@@ -276,9 +270,7 @@ export function FriendsListScreen({
                       activeOpacity={0.8}
                       style={[styles.friendCard, { backgroundColor: colors.white }]}
                     >
-                      <View style={[styles.friendAvatar, { backgroundColor: colors[friend.avatarColor as keyof typeof colors] || colors.green }]}>
-                        <Text style={styles.friendAvatarText}>{friend.name.charAt(0).toUpperCase()}</Text>
-                      </View>
+                      <Avatar name={friend.name} colorKey={friend.avatarColor} />
                       <View style={{ flex: 1 }}>
                         <Text style={[styles.friendName, { color: colors.black }]}>{friend.name}</Text>
                         <Text style={[styles.friendStatusText, { color: colors.black + "80" }]}>
@@ -304,20 +296,6 @@ export function FriendsListScreen({
 }
 
 const styles = StyleSheet.create({
-  backButton: {
-    alignSelf: "flex-start",
-    paddingVertical: spacing.xs,
-    paddingHorizontal: spacing.sm,
-    backgroundColor: colors.white,
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.black,
-    borderRadius: layout.borderRadius.pill,
-  },
-  backButtonText: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 16,
-    color: colors.black,
-  },
   title: {
     fontFamily: "Anton_400Regular",
     fontSize: 64,
@@ -377,21 +355,6 @@ const styles = StyleSheet.create({
     shadowOpacity: 1,
     shadowRadius: 0,
     elevation: 3,
-  },
-  friendAvatar: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: colors.green,
-    borderWidth: 2,
-    borderColor: colors.black,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  friendAvatarText: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 24,
-    color: colors.black,
   },
   friendName: {
     fontFamily: "Anton_400Regular",

@@ -40,7 +40,6 @@
     }
   ],
   "vars": {
-    "CORS_ORIGIN": "*",
-    "ALLOW_LEGACY_CLAIM": "false"
+    "CORS_ORIGIN": "*"
   }
 }

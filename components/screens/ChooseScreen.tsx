@@ -3,6 +3,8 @@ import { View, Text, ScrollView, TouchableOpacity, Image, StyleSheet } from "rea
 import Animated, { FadeInDown } from "react-native-reanimated";
 import { Ionicons } from "@expo/vector-icons";
 import { colors, layout, spacing } from "../../constants/theme";
+import { Avatar } from "../ui/Avatar";
+import { Tag } from "../ui/Tag";
 import type { Profile } from "../../lib/api";
 import type { PresenceStatus } from "../../lib/realtime";
 
@@ -74,9 +76,7 @@ export function ChooseScreen({
             activeOpacity={0.7}
             style={{ flexDirection: "row", alignItems: "center", flex: 1 }}
           >
-            <View style={[styles.avatar, { backgroundColor: colors[avatarColor as keyof typeof colors] || colors.green }]}>
-              <Text style={styles.avatarText}>{name.charAt(0).toUpperCase()}</Text>
-            </View>
+            <Avatar name={name} colorKey={avatarColor} size={56} />
             <View style={{ marginLeft: spacing.md, flex: 1 }}>
               <Text style={styles.profileName} numberOfLines={1}>{name}</Text>
               <Text style={{ color: colors.green, fontFamily: "Anton_400Regular", fontSize: 14 }}>
@@ -243,9 +243,7 @@ export function ChooseScreen({
             <View style={[styles.tileAccentCircleBR, { backgroundColor: colors.green + "22" }]} />
             <Text style={styles.tileEmoji}>🧮</Text>
             <View style={styles.tileText}>
-              <Text style={[styles.cardTag, { backgroundColor: colors.green, color: colors.black, fontSize: 9, marginBottom: 6 }]}>
-                FAST-PACED
-              </Text>
+              <Tag label="FAST-PACED" color="green" fontSize={9} style={{ marginBottom: 6 }} />
               <Text style={styles.tileTitle} numberOfLines={2}>MATH DUEL</Text>
               <Text style={styles.tileSubtitle}>FAST CALCULATIONS</Text>
             </View>
@@ -266,9 +264,7 @@ export function ChooseScreen({
             <View style={[styles.tileAccentCircleBR, { backgroundColor: colors.orange + "22" }]} />
             <Text style={styles.tileEmoji}>🪢</Text>
             <View style={styles.tileText}>
-              <Text style={[styles.cardTag, { backgroundColor: colors.orange, color: colors.black, fontSize: 9, marginBottom: 6 }]}>
-                RAPID FIRE
-              </Text>
+              <Tag label="RAPID FIRE" color="orange" fontSize={9} style={{ marginBottom: 6 }} />
               <Text style={styles.tileTitle} numberOfLines={2}>TUG OF WAR</Text>
               <Text style={styles.tileSubtitle}>SOLVE &amp; PULL FASTER</Text>
             </View>
@@ -290,9 +286,7 @@ export function ChooseScreen({
             <Text style={styles.tileEmoji}>🧠</Text>
             <View style={styles.tileText}>
               <View style={{ flexDirection: "row", gap: 4, flexWrap: "wrap", marginBottom: 6 }}>
-                <Text style={[styles.cardTag, { backgroundColor: colors.blue, color: colors.black, fontSize: 8, marginBottom: 0 }]}>
-                  AI POWERED
-                </Text>
+                <Tag label="AI POWERED" color="blue" fontSize={8} style={{ marginBottom: 0 }} />
                 <TouchableOpacity
                   onPress={(e) => {
                     e.stopPropagation();
@@ -300,9 +294,7 @@ export function ChooseScreen({
                   }}
                   activeOpacity={0.7}
                 >
-                  <Text style={[styles.cardTag, { backgroundColor: colors.yellow, color: colors.black, fontSize: 8, marginBottom: 0 }]}>
-                    BETA
-                  </Text>
+                  <Tag label="BETA" color="yellow" fontSize={8} style={{ marginBottom: 0 }} />
                 </TouchableOpacity>
               </View>
               <Text style={styles.tileTitle} numberOfLines={2}>AI QUIZ</Text>
@@ -330,9 +322,7 @@ export function ChooseScreen({
             <View style={[styles.tileAccentCircleBR, { backgroundColor: colors.yellow + "26" }]} />
             <Text style={styles.tileEmoji}>🌍</Text>
             <View style={styles.tileText}>
-              <Text style={[styles.cardTag, { backgroundColor: colors.yellow, color: colors.black, fontSize: 9, marginBottom: 6 }]}>
-                GEOGRAPHY
-              </Text>
+              <Tag label="GEOGRAPHY" color="yellow" fontSize={9} style={{ marginBottom: 6 }} />
               <Text style={styles.tileTitle} numberOfLines={2}>FLAG GUESSING</Text>
               <Text style={styles.tileSubtitle}>GUESS THE COUNTRY</Text>
             </View>
@@ -353,9 +343,7 @@ export function ChooseScreen({
             <View style={[styles.tileAccentCircleBR, { backgroundColor: colors.purple + "22" }]} />
             <Text style={[styles.tileEmoji, { fontSize: 32 }]}>❌⭕</Text>
             <View style={styles.tileText}>
-              <Text style={[styles.cardTag, { backgroundColor: colors.purple, color: colors.black, fontSize: 9, marginBottom: 6 }]}>
-                STRATEGY
-              </Text>
+              <Tag label="STRATEGY" color="purple" fontSize={9} style={{ marginBottom: 6 }} />
               <Text style={styles.tileTitle} numberOfLines={2}>TIC TAC TOE</Text>
               <Text style={styles.tileSubtitle}>THREE IN A ROW</Text>
             </View>
@@ -376,9 +364,7 @@ export function ChooseScreen({
             <View style={[styles.tileAccentCircleBR, { backgroundColor: colors.orange + "22" }]} />
             <Text style={styles.tileEmoji}>🏓</Text>
             <View style={styles.tileText}>
-              <Text style={[styles.cardTag, { backgroundColor: colors.orange, color: colors.black, fontSize: 9, marginBottom: 6 }]}>
-                REFLEX
-              </Text>
+              <Tag label="REFLEX" color="orange" fontSize={9} style={{ marginBottom: 6 }} />
               <Text style={styles.tileTitle} numberOfLines={2}>PONG DUEL</Text>
               <Text style={styles.tileSubtitle}>AIR HOCKEY · FIRST TO 7</Text>
             </View>
@@ -406,9 +392,7 @@ export function ChooseScreen({
                   CREATE YOUR OWN TRIVIA DUEL
                 </Text>
               </View>
-              <Text style={[styles.cardTag, { backgroundColor: colors.purple, color: colors.black, fontSize: 10, marginBottom: 0 }]}>
-                CUSTOM
-              </Text>
+              <Tag label="CUSTOM" color="purple" fontSize={10} style={{ marginBottom: 0 }} />
             </View>
           </TouchableOpacity>
         </Animated.View>
@@ -418,20 +402,6 @@ export function ChooseScreen({
 }
 
 const styles = StyleSheet.create({
-  avatar: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.black,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  avatarText: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 28,
-    color: colors.black,
-  },
   profileName: {
     color: colors.white,
     fontFamily: "Anton_400Regular",
@@ -563,19 +533,6 @@ const styles = StyleSheet.create({
     shadowOpacity: 1,
     shadowRadius: 0,
     elevation: 4,
-  },
-  cardTag: {
-    backgroundColor: colors.green,
-    fontFamily: "Anton_400Regular",
-    fontSize: 14,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.xs,
-    borderRadius: layout.borderRadius.pill,
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.black,
-    alignSelf: "flex-start",
-    marginBottom: spacing.sm,
-    overflow: "hidden",
   },
   cardTitle: {
     fontFamily: "Anton_400Regular",

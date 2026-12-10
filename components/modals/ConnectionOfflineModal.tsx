@@ -1,6 +1,6 @@
 import { View, Text, Modal, ActivityIndicator } from "react-native";
 import Animated from "react-native-reanimated";
-import { colors, layout, spacing } from "../../constants/theme";
+import { colors, layout, spacing , overlay } from "../../constants/theme";
 
 interface ConnectionOfflineModalProps {
   visible: boolean;
@@ -11,11 +11,11 @@ export function ConnectionOfflineModal({ visible, zoomInAnimation }: ConnectionO
   if (!visible) return null;
 
   return (
-    <Modal visible={true} transparent={true} animationType="fade">
+    <Modal visible={true} transparent={true} animationType="fade" onRequestClose={() => {}}>
       <View
         style={{
           flex: 1,
-          backgroundColor: "rgba(10, 10, 10, 0.96)",
+          backgroundColor: overlay(0.96),
           justifyContent: "center",
           alignItems: "center",
           paddingHorizontal: layout.screenPaddingH,

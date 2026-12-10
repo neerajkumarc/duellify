@@ -1,6 +1,6 @@
 import { View, Text, Modal, StyleSheet } from "react-native";
-import { colors, layout, spacing } from "../../constants/theme";
-import { CTAButton } from "../Button";
+import { colors, layout, spacing , overlay } from "../../constants/theme";
+import { CTAButton } from "../ui/Button";
 
 interface IncomingChallengeModalProps {
   visible: boolean;
@@ -14,7 +14,7 @@ export function IncomingChallengeModal({ visible, challengerName, gameType, onAc
   if (!visible) return null;
 
   return (
-    <Modal visible={true} transparent={true} animationType="slide">
+    <Modal visible={true} transparent={true} animationType="slide" onRequestClose={onDecline}>
       <View style={styles.challengeModalContainer}>
         <View style={styles.challengeCard}>
           <Text style={styles.challengeIcon}>⚔️</Text>
@@ -39,7 +39,7 @@ export function IncomingChallengeModal({ visible, challengerName, gameType, onAc
 export const challengeStyles = StyleSheet.create({
   challengeModalContainer: {
     flex: 1,
-    backgroundColor: "rgba(10, 10, 10, 0.85)",
+    backgroundColor: overlay(0.85),
     justifyContent: "center",
     alignItems: "center",
     padding: spacing.xl,

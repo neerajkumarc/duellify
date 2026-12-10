@@ -1,6 +1,6 @@
 import { View, Text, Modal, TouchableOpacity, ScrollView, StyleSheet } from "react-native";
-import { colors, layout, spacing } from "../../constants/theme";
-import { CTAButton } from "../Button";
+import { colors, layout, spacing , overlay } from "../../constants/theme";
+import { CTAButton } from "../ui/Button";
 
 interface GameTypePromptModalProps {
   visible: boolean;
@@ -99,7 +99,7 @@ export function GameTypePromptModal({ visible, targetUser, onSelectGame, onClose
 const styles = StyleSheet.create({
   userModalContainer: {
     flex: 1,
-    backgroundColor: "rgba(10, 10, 10, 0.7)",
+    backgroundColor: overlay(0.7),
     justifyContent: "center",
     alignItems: "center",
     padding: spacing.md,

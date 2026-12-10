@@ -9,5 +9,4 @@ export interface Env {
   DEEPSEEK_API_KEY?: string;
   QUIZ_BACKEND_URL?: string;
   CORS_ORIGIN?: string;
-  ALLOW_LEGACY_CLAIM?: string;
 }

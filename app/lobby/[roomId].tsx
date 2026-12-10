@@ -33,7 +33,8 @@ import {
     type GameType,
 } from "@/lib/realtime";
 import { colors, layout, spacing } from "../../constants/theme";
-import { CTAButton } from "../../components/Button";
+import { CTAButton } from "../../components/ui/Button";
+import { BackButton } from "../../components/ui/BackButton";
 
 function parseGameType(raw?: string): GameType {
     if (raw === "tug" || raw === "quiz" || raw === "math" || raw === "flags" || raw === "ttt" || raw === "pong") {
@@ -517,9 +518,7 @@ export default function LobbyScreen() {
         >
             {/* Header */}
             <View style={{ width: "100%", flexDirection: "row", alignItems: "center", marginBottom: spacing.lg }}>
-                <TouchableOpacity onPress={handleLeaveLobby} style={styles.backButton}>
-                    <Text style={styles.backButtonText}>← BACK</Text>
-                </TouchableOpacity>
+                <BackButton onPress={handleLeaveLobby} style={{ zIndex: 10 }} />
                 <Animated.View
                     entering={FadeInDown.delay(100).duration(400)}
                     style={{ flex: 1, alignItems: "center", marginLeft: -48 }}
@@ -925,20 +924,6 @@ export default function LobbyScreen() {
 }
 
 const styles = StyleSheet.create({
-    backButton: {
-        paddingVertical: spacing.xs,
-        paddingHorizontal: spacing.sm,
-        backgroundColor: colors.white,
-        borderWidth: layout.cardBorderWidth,
-        borderColor: colors.black,
-        borderRadius: layout.borderRadius.pill,
-        zIndex: 10,
-    },
-    backButtonText: {
-        fontFamily: "Anton_400Regular",
-        fontSize: 16,
-        color: colors.black,
-    },
     headerTitle: {
         fontFamily: "Anton_400Regular",
         fontSize: 48,

@@ -25,7 +25,6 @@ import {
   ApiError,
   acceptFriendRequest,
   checkName,
-  claimLegacyProfile,
   clearStoredAuthToken,
   createProfile,
   createRoom,
@@ -46,8 +45,8 @@ import {
   type PresenceServerMessage,
 } from "@/lib/realtime";
 import { generateRandomUsername } from "@/lib/username";
-import { colors, spacing } from "../constants/theme";
-import { CTAButton } from "../components/Button";
+import { colors, spacing , overlay } from "../constants/theme";
+import { CTAButton } from "../components/ui/Button";
 
 // Screen Components
 import { OnboardingScreen } from "../components/screens/OnboardingScreen";
@@ -247,19 +246,6 @@ export default function HomeScreen() {
               redirectToLobbyAsGuest();
               return;
             }
-          }
-        }
-
-        if (session.profileId && !session.authToken) {
-          // Upgrading user from the InstantDB build: claim the migrated profile
-          // (only succeeds when the Worker has ALLOW_LEGACY_CLAIM=true).
-          try {
-            const { profile } = await claimLegacyProfile(session.profileId);
-            hydrateProfile(profile);
-            redirectToLobbyAsGuest();
-            return;
-          } catch {
-            // Claim disabled or profile not migrated: fall through to onboarding.
           }
         }
 
@@ -929,7 +915,7 @@ const styles = StyleSheet.create({
   // Matchmaking Overlay
   matchmakingOverlay: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: "rgba(10, 10, 10, 0.95)",
+    backgroundColor: overlay(0.95),
     zIndex: 1000,
     justifyContent: "center",
     alignItems: "center",

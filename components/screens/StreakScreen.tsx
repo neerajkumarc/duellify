@@ -1,6 +1,7 @@
-import { View, Text, ScrollView, TouchableOpacity, StyleSheet } from "react-native";
+import { View, Text, ScrollView, StyleSheet } from "react-native";
 import Animated, { FadeIn, FadeInDown } from "react-native-reanimated";
 import { colors, layout, spacing } from "../../constants/theme";
+import { BackButton } from "../ui/BackButton";
 import type { Profile } from "../../lib/api";
 
 interface StreakScreenProps {
@@ -21,13 +22,10 @@ export function StreakScreen({
   return (
     <View style={{ flex: 1, paddingHorizontal: layout.screenPaddingH, paddingTop: spacing.xl }}>
       {/* Back Button */}
-      <TouchableOpacity
+      <BackButton
         onPress={() => setScreenState("choose")}
-        activeOpacity={0.7}
-        style={[styles.backButton, { marginBottom: spacing.md }]}
-      >
-        <Text style={styles.backButtonText}>← BACK</Text>
-      </TouchableOpacity>
+        style={{ marginBottom: spacing.md }}
+      />
 
       {/* Title */}
       <Animated.View entering={FadeIn.springify()} style={{ marginBottom: spacing.md, alignItems: "center" }}>
@@ -237,20 +235,6 @@ export function StreakScreen({
 }
 
 const styles = StyleSheet.create({
-  backButton: {
-    alignSelf: "flex-start",
-    paddingVertical: spacing.xs,
-    paddingHorizontal: spacing.sm,
-    backgroundColor: colors.white,
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.black,
-    borderRadius: layout.borderRadius.pill,
-  },
-  backButtonText: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 16,
-    color: colors.black,
-  },
   title: {
     fontFamily: "Anton_400Regular",
     fontSize: 64,

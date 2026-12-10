@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { View, Text, Modal, StyleSheet } from "react-native";
-import { colors, layout, spacing } from "../../constants/theme";
+import { colors, layout, spacing , overlay } from "../../constants/theme";
 import { getProfileById, type Profile } from "../../lib/api";
 import type { PresenceStatus } from "../../lib/realtime";
-import { CTAButton } from "../Button";
+import { CTAButton } from "../ui/Button";
 
 export interface UserProfileModalUser {
   id: string;
@@ -255,7 +255,7 @@ export function UserProfileModal({
 const styles = StyleSheet.create({
   userModalContainer: {
     flex: 1,
-    backgroundColor: "rgba(10, 10, 10, 0.7)",
+    backgroundColor: overlay(0.7),
     justifyContent: "center",
     alignItems: "center",
     padding: spacing.md,

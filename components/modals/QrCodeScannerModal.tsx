@@ -1,7 +1,7 @@
 import { View, Text, Modal, StyleSheet } from "react-native";
 import { CameraView } from "expo-camera";
-import { colors, spacing } from "../../constants/theme";
-import { CTAButton } from "../Button";
+import { colors, spacing , overlay } from "../../constants/theme";
+import { CTAButton } from "../ui/Button";
 
 const VIEWFINDER_SIZE = 250;
 
@@ -14,7 +14,7 @@ interface QrCodeScannerModalProps {
 
 export function QrCodeScannerModal({ visible, scanned, onBarCodeScanned, onClose }: QrCodeScannerModalProps) {
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen">
+    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
       <View style={styles.scannerContainer}>
         <CameraView
           style={StyleSheet.absoluteFillObject}
@@ -49,11 +49,11 @@ export function QrCodeScannerModal({ visible, scanned, onBarCodeScanned, onClose
 const styles = StyleSheet.create({
   scannerContainer: { flex: 1, backgroundColor: colors.black },
   scannerOverlay: { ...StyleSheet.absoluteFillObject, justifyContent: "center", alignItems: "center" },
-  overlayTop: { flex: 1, width: "100%", backgroundColor: "rgba(10, 10, 10, 0.8)", justifyContent: "flex-end", alignItems: "center", paddingBottom: spacing.xl, paddingHorizontal: spacing.xl },
+  overlayTop: { flex: 1, width: "100%", backgroundColor: overlay(0.8), justifyContent: "flex-end", alignItems: "center", paddingBottom: spacing.xl, paddingHorizontal: spacing.xl },
   overlayMiddle: { flexDirection: "row", height: VIEWFINDER_SIZE },
-  overlaySide: { flex: 1, backgroundColor: "rgba(10, 10, 10, 0.8)" },
+  overlaySide: { flex: 1, backgroundColor: overlay(0.8) },
   viewfinder: { width: VIEWFINDER_SIZE, height: VIEWFINDER_SIZE, position: "relative" },
-  overlayBottom: { flex: 1, width: "100%", backgroundColor: "rgba(10, 10, 10, 0.8)", alignItems: "center", paddingTop: spacing.xl },
+  overlayBottom: { flex: 1, width: "100%", backgroundColor: overlay(0.8), alignItems: "center", paddingTop: spacing.xl },
   scannerTitle: { fontFamily: "Anton_400Regular", color: colors.white, fontSize: 32, textAlign: "center" },
   corner: { position: "absolute", width: 32, height: 32, borderColor: colors.green },
   cornerTL: { top: 0, left: 0, borderTopWidth: 6, borderLeftWidth: 6, borderTopLeftRadius: 16 },

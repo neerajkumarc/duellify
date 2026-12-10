@@ -1,7 +1,7 @@
 import { View, Text, Modal } from "react-native";
 import Animated from "react-native-reanimated";
-import { colors, layout, spacing } from "../../constants/theme";
-import { CTAButton } from "../Button";
+import { colors, layout, spacing , overlay } from "../../constants/theme";
+import { CTAButton } from "../ui/Button";
 
 interface StreakCelebrationModalProps {
   visible: boolean;
@@ -14,11 +14,11 @@ export function StreakCelebrationModal({ visible, streakCount, zoomInAnimation, 
   if (!visible) return null;
 
   return (
-    <Modal visible={true} transparent={true} animationType="fade">
+    <Modal visible={true} transparent={true} animationType="fade" onRequestClose={onClose}>
       <View
         style={{
           flex: 1,
-          backgroundColor: "rgba(10, 10, 10, 0.95)",
+          backgroundColor: overlay(0.95),
           justifyContent: "center",
           alignItems: "center",
           paddingHorizontal: layout.screenPaddingH,

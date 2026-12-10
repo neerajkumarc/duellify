@@ -2,7 +2,7 @@ import { View, Text, ScrollView, TextInput, TouchableOpacity, KeyboardAvoidingVi
 import Animated, { FadeInDown, FadeInUp } from "react-native-reanimated";
 import { colors, layout, spacing } from "../../constants/theme";
 import type { Profile } from "../../lib/api";
-import { CTAButton } from "../Button";
+import { CTAButton } from "../ui/Button";
 
 interface OnboardingScreenProps {
   visible: boolean;

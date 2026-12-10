@@ -22,7 +22,9 @@ read the named file instead of scanning the whole repo.
 | Area | Where |
 |---|---|
 | Routes: home, lobby, duel | `app/index.tsx`, `app/lobby/[roomId].tsx`, `app/duel/[roomId].tsx` |
-| Screens / modals | `components/screens/*`, `components/modals/*`, `components/Button.tsx`, `components/PongCourt.tsx` |
+| Screens / modals | `components/screens/*`, `components/modals/*` |
+| UI primitives / game pieces | `components/ui/*` (Button, Avatar, BackButton, Tag), `components/game/PongCourt.tsx` |
+| Design tokens (single theming source) | `constants/theme.ts` — palette, semantic colors, spacing, fonts, shadows, `overlay()`, `avatarColorHex()`, bundled `theme` export. Never hard-code hex/rgba in components; re-skin by editing this file. |
 | Worker router, CORS, asset/SW cache headers | `worker/src/index.ts` |
 | REST: profiles, friends, leaderboard, rooms, quiz | `worker/src/routes/*.ts` |
 | Auth (HMAC-SHA256 bearer, `worker/src/auth.ts`) | `worker/src/auth.ts`, `worker/src/env.ts` |
@@ -80,8 +82,10 @@ Secrets (never commit): `AUTH_SECRET`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY` via
 - New REST endpoint → route file + `worker/src/index.ts` wiring + `lib/api.ts`.
 - Anonymous device profiles only (no email/OAuth). Identity = AsyncStorage
   `profileId` + worker-issued HMAC token. Never trust client-sent stats.
-- Hooks rules: unconditional, top-level. UI: use `constants/theme.ts` colors +
-  existing `components/Button.tsx`; Anton for display text.
+- Hooks rules: unconditional, top-level. UI: build from `components/ui/`
+  primitives + `constants/theme.ts` tokens (Anton = `fonts.display`); add new
+  primitives there instead of copy-pasting styles per screen. Modals must set
+  `onRequestClose` (Android back = the modal's dismiss/decline/close action).
 
 ## Skills (installed in `.agents/skills/`, locked in `skills-lock.json`)
 

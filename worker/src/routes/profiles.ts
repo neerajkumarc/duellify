@@ -278,42 +278,6 @@ async function handleGetProfileById(
   return jsonResponse({ profile: mapProfileRow(row) }, 200);
 }
 
-async function handleClaimLegacy(
-  request: Request,
-  env: Env,
-): Promise<Response> {
-  if (env.ALLOW_LEGACY_CLAIM !== "true") {
-    return errorResponse("Legacy claim is disabled", 403);
-  }
-
-  const body = await parseJsonBody<Record<string, unknown>>(request);
-  if (!body) {
-    return errorResponse("Invalid JSON body", 400);
-  }
-
-  const profileId =
-    typeof body.profileId === "string" ? body.profileId.trim() : "";
-  if (!profileId) {
-    return errorResponse("profileId is required", 400);
-  }
-
-  const row = await env.DB.prepare(
-    `SELECT ${PROFILE_COLUMNS} FROM profiles WHERE id = ?1`,
-  )
-    .bind(profileId)
-    .first<ProfileRow>();
-
-  if (!row) {
-    return errorResponse("Profile not found", 404);
-  }
-
-  if (!env.AUTH_SECRET) {
-    return errorResponse("Server auth is not configured", 500);
-  }
-
-  const token = await createToken(row.id, env.AUTH_SECRET);
-  return jsonResponse({ profile: mapProfileRow(row), token }, 200);
-}
 
 export async function handleProfilesRoute(
   request: Request,
@@ -342,10 +306,6 @@ export async function handleProfilesRoute(
 
   if (pathname === "/api/profiles/search" && request.method === "GET") {
     return handleSearchProfiles(request, env, url);
-  }
-
-  if (pathname === "/api/auth/claim-legacy" && request.method === "POST") {
-    return handleClaimLegacy(request, env);
   }
 
   // NOTE: /me, /check-name and /search above are matched first, so this

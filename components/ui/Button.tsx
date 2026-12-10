@@ -1,5 +1,5 @@
 import { TouchableOpacity, Text, StyleSheet, View } from 'react-native';
-import { colors, layout, spacing } from '../constants/theme';
+import { colors, fonts, layout, shadows, spacing } from '../../constants/theme';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 
 const AnimatedTouchableOpacity = Animated.createAnimatedComponent(TouchableOpacity);
@@ -130,14 +130,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     width: '100%',
-    shadowColor: colors.black,
-    shadowOffset: { width: 4, height: 4 },
-    shadowOpacity: 1,
-    shadowRadius: 0,
-    elevation: 3,
+    ...shadows.card,
   },
   answerText: {
-    fontFamily: 'Anton_400Regular',
+    fontFamily: fonts.display,
     fontSize: 20,
     textTransform: 'uppercase',
     textAlign: 'center',
@@ -151,11 +147,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     flexDirection: 'row',
-    shadowColor: colors.black,
-    shadowOffset: { width: 4, height: 4 },
-    shadowOpacity: 1,
-    shadowRadius: 0,
-    elevation: 3,
+    ...shadows.card,
   },
   ctaOutline: {
     backgroundColor: 'transparent',
@@ -166,14 +158,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     flexDirection: 'row',
-    shadowColor: colors.black,
-    shadowOffset: { width: 4, height: 4 },
-    shadowOpacity: 1,
-    shadowRadius: 0,
-    elevation: 3,
+    ...shadows.card,
   },
   ctaText: {
-    fontFamily: 'Anton_400Regular',
+    fontFamily: fonts.display,
     fontSize: 20,
     textTransform: 'uppercase',
     color: colors.black,

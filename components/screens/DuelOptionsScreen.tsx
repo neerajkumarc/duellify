@@ -1,7 +1,8 @@
-import { View, Text, ScrollView, TextInput, TouchableOpacity, KeyboardAvoidingView, Platform, StyleSheet } from "react-native";
+import { View, Text, ScrollView, TextInput, KeyboardAvoidingView, Platform, StyleSheet } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import { colors, layout, spacing } from "../../constants/theme";
-import { CTAButton } from "../Button";
+import { BackButton } from "../ui/BackButton";
+import { CTAButton } from "../ui/Button";
 
 interface DuelOptionsScreenProps {
   visible: boolean;
@@ -38,15 +39,13 @@ export function DuelOptionsScreen({
       style={{ flex: 1 }}
     >
       <ScrollView style={{ flex: 1, backgroundColor: colors.bgBlack }} contentContainerStyle={{ paddingHorizontal: layout.screenPaddingH, paddingTop: spacing.xl, paddingBottom: spacing.xl }}>
-        <TouchableOpacity
+        <BackButton
           onPress={() => {
             setCameFromGameSelection(false);
             setScreenState("choose");
           }}
-          style={[styles.backButton, { marginBottom: spacing.md }]}
-        >
-          <Text style={styles.backButtonText}>← BACK</Text>
-        </TouchableOpacity>
+          style={{ marginBottom: spacing.md }}
+        />
 
         <Animated.View entering={FadeIn.springify()} style={{ marginBottom: spacing.md }}>
           <Text style={[styles.title, { color: colors.white, fontSize: 36, lineHeight: 36 }]}>
@@ -135,20 +134,6 @@ export function DuelOptionsScreen({
 }
 
 const styles = StyleSheet.create({
-  backButton: {
-    alignSelf: "flex-start",
-    paddingVertical: spacing.xs,
-    paddingHorizontal: spacing.sm,
-    backgroundColor: colors.white,
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.black,
-    borderRadius: layout.borderRadius.pill,
-  },
-  backButtonText: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 16,
-    color: colors.black,
-  },
   title: {
     fontFamily: "Anton_400Regular",
     fontSize: 64,

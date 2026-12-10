@@ -1,6 +1,8 @@
 import { View, Text, ScrollView, TouchableOpacity, ActivityIndicator, StyleSheet } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import { colors, layout, spacing } from "../../constants/theme";
+import { BackButton } from "../ui/BackButton";
+import { Avatar } from "../ui/Avatar";
 import type { Profile } from "../../lib/api";
 
 interface LeaderboardScreenProps {
@@ -37,13 +39,10 @@ export function LeaderboardScreen({
   return (
     <View style={{ flex: 1, paddingHorizontal: layout.screenPaddingH, paddingTop: spacing.xl }}>
       {/* Back Button */}
-      <TouchableOpacity
+      <BackButton
         onPress={() => setScreenState("choose")}
-        activeOpacity={0.7}
-        style={[styles.backButton, { marginBottom: spacing.md }]}
-      >
-        <Text style={styles.backButtonText}>← BACK</Text>
-      </TouchableOpacity>
+        style={{ marginBottom: spacing.md }}
+      />
 
       {/* Title */}
       <Animated.View entering={FadeIn.springify()} style={{ marginBottom: spacing.md }}>
@@ -162,14 +161,7 @@ export function LeaderboardScreen({
                     </View>
 
                     {/* Player Avatar */}
-                    <View style={[
-                      styles.friendAvatar,
-                      { backgroundColor: colors[player.avatarColor as keyof typeof colors] || colors.purple }
-                    ]}>
-                      <Text style={styles.friendAvatarText}>
-                        {player.name.charAt(0).toUpperCase()}
-                      </Text>
-                    </View>
+                    <Avatar name={player.name} colorKey={player.avatarColor} fallbackColor="purple" />
 
                     {/* Player Name and Stats */}
                     <View style={{ flex: 1 }}>
@@ -230,20 +222,6 @@ export function LeaderboardScreen({
 }
 
 const styles = StyleSheet.create({
-  backButton: {
-    alignSelf: "flex-start",
-    paddingVertical: spacing.xs,
-    paddingHorizontal: spacing.sm,
-    backgroundColor: colors.white,
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.black,
-    borderRadius: layout.borderRadius.pill,
-  },
-  backButtonText: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 16,
-    color: colors.black,
-  },
   title: {
     fontFamily: "Anton_400Regular",
     fontSize: 64,
@@ -265,21 +243,6 @@ const styles = StyleSheet.create({
     shadowOpacity: 1,
     shadowRadius: 0,
     elevation: 3,
-  },
-  friendAvatar: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: colors.green,
-    borderWidth: 2,
-    borderColor: colors.black,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  friendAvatarText: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 24,
-    color: colors.black,
   },
   friendName: {
     fontFamily: "Anton_400Regular",

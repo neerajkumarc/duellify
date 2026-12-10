@@ -27,9 +27,9 @@ import {
     type RoomPhase,
     type TttSnapshot,
 } from "@/lib/realtime";
-import { colors, layout, spacing } from "../../constants/theme";
-import { CTAButton, AnswerButton } from "../../components/Button";
-import { PongCourt } from "../../components/PongCourt";
+import { colors, layout, spacing , overlay } from "../../constants/theme";
+import { CTAButton, AnswerButton } from "../../components/ui/Button";
+import { PongCourt } from "../../components/game/PongCourt";
 import {
     createServe,
     stepBall,
@@ -2029,7 +2029,7 @@ const styles = StyleSheet.create({
     },
     challengeModalContainer: {
         flex: 1,
-        backgroundColor: "rgba(10, 10, 10, 0.85)",
+        backgroundColor: overlay(0.85),
         justifyContent: "center",
         alignItems: "center",
         padding: spacing.xl,
@@ -2118,7 +2118,7 @@ const styles = StyleSheet.create({
     },
     ropeLine: {
         height: 6,
-        backgroundColor: "#b58d53",
+        backgroundColor: colors.rope,
         width: "100%",
         borderWidth: 1,
         borderColor: colors.black,
