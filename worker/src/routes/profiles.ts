@@ -251,6 +251,33 @@ async function handleSearchProfiles(
   return jsonResponse({ profiles }, 200);
 }
 
+// Public profile lookup by id (any authenticated user). Used by the client
+// to show FRESH wins/losses/streak in the profile modal — presence rosters
+// and cached list data carry no (or stale) stats, which made the modal
+// permanently show 0W/0L for players tapped from the online stories bar.
+async function handleGetProfileById(
+  request: Request,
+  env: Env,
+  profileId: string,
+): Promise<Response> {
+  const auth = await requireAuth(request, env);
+  if (auth instanceof Response) {
+    return auth;
+  }
+
+  const row = await env.DB.prepare(
+    `SELECT ${PROFILE_COLUMNS} FROM profiles WHERE id = ?1`,
+  )
+    .bind(profileId)
+    .first<ProfileRow>();
+
+  if (!row) {
+    return errorResponse("Profile not found", 404);
+  }
+
+  return jsonResponse({ profile: mapProfileRow(row) }, 200);
+}
+
 async function handleClaimLegacy(
   request: Request,
   env: Env,
@@ -319,6 +346,13 @@ export async function handleProfilesRoute(
 
   if (pathname === "/api/auth/claim-legacy" && request.method === "POST") {
     return handleClaimLegacy(request, env);
+  }
+
+  // NOTE: /me, /check-name and /search above are matched first, so this
+  // catch-all /:id pattern never shadows them.
+  const byIdMatch = pathname.match(/^\/api\/profiles\/([^/]+)$/);
+  if (byIdMatch && request.method === "GET") {
+    return handleGetProfileById(request, env, decodeURIComponent(byIdMatch[1]));
   }
 
   return null;

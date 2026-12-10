@@ -11,9 +11,22 @@ import {
   type MatchEndReason,
   type QuestionPayload,
   type RematchState,
+  type TttSnapshot,
   type RoomPhase,
 } from "../../../shared/protocol";
 import { generateFlagQuestions } from "../../../shared/flags";
+import {
+  COURT_H as PONG_COURT_H,
+  COURT_W as PONG_COURT_W,
+  WIN_SCORE as PONG_WIN_SCORE,
+  clampPaddleX as clampPongPaddleX,
+} from "../../../shared/pong";
+import {
+  applyMove as applyTttMove,
+  createBoard as createTttBoard,
+  getRoundWinner as getTttRoundWinner,
+  type TttBoard,
+} from "../../../shared/tictactoe";
 import { generateQuizQuestions } from "../routes/quiz";
 import {
   clampTzOffsetMinutes,
@@ -29,6 +42,9 @@ const LOBBY_IDLE_TIMEOUT_MS = 15 * 60_000;
 const TUG_WIN_THRESHOLD = 5;
 const MIN_QUIZ_QUESTIONS = 15;
 const MAX_QUIZ_QUESTIONS = 30;
+const MIN_TTT_ROUNDS = 1;
+const MAX_TTT_ROUNDS = 9;
+const DEFAULT_TTT_ROUNDS = 3;
 const DEFAULT_QUIZ_TOPIC = "General Knowledge";
 const REMATCH_SEED_PRIME = 7919;
 const SEED_MODULUS = 2147483647;
@@ -83,6 +99,18 @@ type QuizQuestionRow = {
   correct_answer: string;
 };
 
+type TttStateRow = {
+  id: number;
+  board_json: string;
+  turn_profile_id: string | null;
+  round_number: number;
+  starter_profile_id: string;
+  host_wins: number;
+  guest_wins: number;
+  round_winner_id: string | null;
+  round_draw: number;
+};
+
 type D1ProfileStatsRow = {
   id: string;
   wins: number;
@@ -98,7 +126,18 @@ interface SocketAttachment {
 }
 
 function isValidGameType(value: unknown): value is GameType {
-  return value === "math" || value === "tug" || value === "quiz" || value === "flags";
+  return value === "math" || value === "tug" || value === "quiz" || value === "flags" || value === "ttt" || value === "pong";
+}
+
+function clampTttRounds(value: unknown, fallback: number): number {
+  const safeFallback =
+    Number.isFinite(fallback) && fallback >= MIN_TTT_ROUNDS && fallback <= MAX_TTT_ROUNDS
+      ? Math.trunc(fallback)
+      : DEFAULT_TTT_ROUNDS;
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return safeFallback;
+  }
+  return Math.min(MAX_TTT_ROUNDS, Math.max(MIN_TTT_ROUNDS, Math.trunc(value)));
 }
 
 // Modes whose questions are pre-generated and stored in the `questions`
@@ -132,18 +171,38 @@ function resolveConfig(
   meta: RoomMetaRow,
   msg: { gameType?: unknown; quizTopic?: unknown; questionCount?: unknown },
 ): { nextGameType: GameType; nextTopic: string; nextCount: number } {
+  const nextGameType: GameType = isValidGameType(msg.gameType)
+    ? msg.gameType
+    : (meta.game_type as GameType);
+  let nextCount: number;
+  if (nextGameType === "ttt") {
+    // question_count carries the rounds total for ttt (1..9), never the
+    // quiz/flags 15..30 clamp. Default to 3 when switching into ttt.
+    if (msg.questionCount !== undefined) {
+      nextCount = clampTttRounds(
+        msg.questionCount,
+        meta.game_type === "ttt" ? meta.question_count : DEFAULT_TTT_ROUNDS,
+      );
+    } else if (meta.game_type === "ttt") {
+      nextCount = clampTttRounds(meta.question_count, DEFAULT_TTT_ROUNDS);
+    } else {
+      nextCount = DEFAULT_TTT_ROUNDS;
+    }
+  } else if (msg.questionCount !== undefined) {
+    nextCount = clampQuestionCount(msg.questionCount, meta.question_count);
+  } else if (meta.game_type === "ttt") {
+    // Switching away from ttt: meta.question_count holds rounds, not questions.
+    nextCount = MIN_QUIZ_QUESTIONS;
+  } else {
+    nextCount = meta.question_count;
+  }
   return {
-    nextGameType: isValidGameType(msg.gameType)
-      ? msg.gameType
-      : (meta.game_type as GameType),
+    nextGameType,
     nextTopic:
       msg.quizTopic !== undefined
         ? normalizeQuizTopic(msg.quizTopic, meta.quiz_topic)
         : meta.quiz_topic,
-    nextCount:
-      msg.questionCount !== undefined
-        ? clampQuestionCount(msg.questionCount, meta.question_count)
-        : meta.question_count,
+    nextCount,
   };
 }
 
@@ -253,6 +312,24 @@ export class DuelRoom extends DurableObject<Env> {
         options_json TEXT NOT NULL,
         correct_answer TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS ttt_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        board_json TEXT NOT NULL,
+        turn_profile_id TEXT,
+        round_number INTEGER NOT NULL,
+        starter_profile_id TEXT NOT NULL,
+        host_wins INTEGER NOT NULL DEFAULT 0,
+        guest_wins INTEGER NOT NULL DEFAULT 0,
+        round_winner_id TEXT,
+        round_draw INTEGER NOT NULL DEFAULT 0
+      );
+
+      CREATE TABLE IF NOT EXISTS pong_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        goal_seq INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT OR IGNORE INTO pong_state (id, goal_seq) VALUES (1, 0);
     `);
     this.schemaReady = true;
   }
@@ -345,10 +422,169 @@ export class DuelRoom extends DurableObject<Env> {
     return questions.length;
   }
 
+  private parseTttBoard(boardJson: string): TttBoard {
+    try {
+      const parsed = JSON.parse(boardJson) as unknown;
+      if (Array.isArray(parsed)) {
+        const board = createTttBoard();
+        for (let i = 0; i < 9; i++) {
+          const v = parsed[i];
+          board[i] = v === "X" || v === "O" ? v : null;
+        }
+        return board;
+      }
+    } catch {
+      // fall through to empty board
+    }
+    return createTttBoard();
+  }
+
+  private getTttStateRow(): TttStateRow | null {
+    const rows = this.ctx.storage.sql
+      .exec<TttStateRow>("SELECT * FROM ttt_state WHERE id = 1")
+      .toArray();
+    return rows[0] ?? null;
+  }
+
+  private saveTttStateRow(row: {
+    board: TttBoard;
+    turnProfileId: string | null;
+    roundNumber: number;
+    starterProfileId: string;
+    hostWins: number;
+    guestWins: number;
+    roundWinnerId: string | null;
+    roundDraw: boolean;
+  }): void {
+    this.ctx.storage.sql.exec(
+      `INSERT OR REPLACE INTO ttt_state (
+         id, board_json, turn_profile_id, round_number, starter_profile_id,
+         host_wins, guest_wins, round_winner_id, round_draw
+       ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
+      JSON.stringify(row.board),
+      row.turnProfileId,
+      row.roundNumber,
+      row.starterProfileId,
+      row.hostWins,
+      row.guestWins,
+      row.roundWinnerId,
+      row.roundDraw ? 1 : 0,
+    );
+  }
+
+  private resetTttState(): void {
+    const meta = this.getRoomMeta();
+    const players = this.getPlayers();
+    const hostId =
+      players.find((p) => p.is_host === 1)?.profile_id ?? meta?.host_profile_id ?? "";
+    this.saveTttStateRow({
+      board: createTttBoard(),
+      turnProfileId: hostId || null,
+      roundNumber: 1,
+      starterProfileId: hostId,
+      hostWins: 0,
+      guestWins: 0,
+      roundWinnerId: null,
+      roundDraw: false,
+    });
+  }
+
+  private isTttMatchDecided(
+    hostWins: number,
+    guestWins: number,
+    roundsTotal: number,
+    roundNumber: number,
+    roundWinnerId: string | null,
+    roundDraw: boolean,
+  ): boolean {
+    if (hostWins > roundsTotal / 2 || guestWins > roundsTotal / 2) {
+      return true;
+    }
+    return (
+      roundNumber >= roundsTotal &&
+      (roundWinnerId !== null || roundDraw)
+    );
+  }
+
+  private buildTttSnapshot(meta: RoomMetaRow): TttSnapshot | null {
+    if (meta.game_type !== "ttt") {
+      return null;
+    }
+    const roundsTotal = clampTttRounds(meta.question_count, DEFAULT_TTT_ROUNDS);
+    const row = this.getTttStateRow();
+    if (!row) {
+      const players = this.getPlayers();
+      const host = players.find((p) => p.is_host === 1);
+      const guest = players.find((p) => p.is_host === 0);
+      const starterProfileId = host?.profile_id ?? meta.host_profile_id ?? "";
+      return {
+        board: createTttBoard(),
+        turnProfileId: starterProfileId || null,
+        round: 1,
+        roundsTotal,
+        hostWins: host?.score ?? 0,
+        guestWins: guest?.score ?? 0,
+        roundWinnerId: null,
+        roundDraw: false,
+        matchDecided: false,
+        starterProfileId,
+      };
+    }
+    const roundDraw = row.round_draw === 1;
+    return {
+      board: this.parseTttBoard(row.board_json),
+      turnProfileId: row.turn_profile_id,
+      round: row.round_number,
+      roundsTotal,
+      hostWins: row.host_wins,
+      guestWins: row.guest_wins,
+      roundWinnerId: row.round_winner_id,
+      roundDraw,
+      matchDecided: this.isTttMatchDecided(
+        row.host_wins,
+        row.guest_wins,
+        roundsTotal,
+        row.round_number,
+        row.round_winner_id,
+        roundDraw,
+      ),
+      starterProfileId: row.starter_profile_id,
+    };
+  }
+
+  private broadcastTttState(now: number): void {
+    const meta = this.getRoomMeta();
+    if (!meta || meta.game_type !== "ttt") {
+      return;
+    }
+    const ttt = this.buildTttSnapshot(meta);
+    if (!ttt) return;
+    this.broadcast({ type: "ttt_state", ttt, serverTime: now });
+  }
+
+  private broadcastScoreUpdate(now: number): void {
+    const players = this.getPlayers();
+    this.broadcast({
+      type: "score_update",
+      players: players.map((p) => ({
+        profileId: p.profile_id,
+        score: p.score,
+        streak: p.streak,
+        pullCount: p.pull_count,
+        questionsAnswered: p.questions_answered,
+      })),
+      netRopePosition: this.computeNetRopePosition(players),
+      serverTime: now,
+    });
+  }
+
   private buildQuestionPayload(
     meta: RoomMetaRow,
     index: number,
   ): QuestionPayload | null {
+    if (meta.game_type === "ttt" || meta.game_type === "pong") {
+      return null;
+    }
     if (isStoredQuestionMode(meta.game_type)) {
       if (index >= meta.question_count) {
         return null;
@@ -425,6 +661,7 @@ export class DuelRoom extends DurableObject<Env> {
       players: players.map((p) => this.toPlayerSnapshot(p)),
       netRopePosition: this.computeNetRopePosition(players),
       currentQuestion,
+      ...(meta.game_type === "ttt" ? { ttt: this.buildTttSnapshot(meta) } : {}),
       ...(meta.phase === "finished"
         ? {
             winnerId: meta.winner_id,
@@ -581,12 +818,17 @@ export class DuelRoom extends DurableObject<Env> {
       if (this.getRoomMeta()) {
         return { created: false };
       }
+      const initialGameType: GameType = isValidGameType(input.gameType)
+        ? input.gameType
+        : "math";
       this.createRoomMeta(
         input.roomId,
         input.hostProfileId,
-        isValidGameType(input.gameType) ? input.gameType : "math",
+        initialGameType,
         normalizeQuizTopic(input.quizTopic, DEFAULT_QUIZ_TOPIC),
-        clampQuestionCount(input.questionCount, MIN_QUIZ_QUESTIONS),
+        initialGameType === "ttt"
+          ? clampTttRounds(input.questionCount, DEFAULT_TTT_ROUNDS)
+          : clampQuestionCount(input.questionCount, MIN_QUIZ_QUESTIONS),
         Date.now(),
       );
       await this.scheduleNextAlarm();
@@ -702,7 +944,7 @@ export class DuelRoom extends DurableObject<Env> {
           profileId,
           initialGameType,
           DEFAULT_QUIZ_TOPIC,
-          MIN_QUIZ_QUESTIONS,
+          initialGameType === "ttt" ? DEFAULT_TTT_ROUNDS : MIN_QUIZ_QUESTIONS,
           now,
         );
       } else if (meta.phase === "lobby") {
@@ -856,8 +1098,26 @@ export class DuelRoom extends DurableObject<Env> {
         case "answer":
           await this.handleAnswer(ws, meta, player, parsed, now);
           break;
+        case "ttt_move":
+          await this.handleTttMove(ws, meta, player, parsed, now);
+          break;
+        case "ttt_next_round":
+          await this.handleTttNextRound(ws, meta, player, parsed, now);
+          break;
+        case "pong_move":
+          this.handlePongMove(ws, meta, player, parsed, now);
+          break;
+        case "pong_ball":
+          this.handlePongBall(ws, meta, player, parsed, now);
+          break;
+        case "pong_goal":
+          await this.handlePongGoal(ws, meta, player, parsed, now);
+          break;
         case "rematch_decline":
           this.handleRematchDecline(ws, meta, player, now);
+          break;
+        case "leave_game":
+          await this.handleLeaveGame(ws, meta, player, now);
           break;
         default:
           this.sendError(
@@ -1178,6 +1438,19 @@ export class DuelRoom extends DurableObject<Env> {
            rematch_state = 'none'`,
     );
 
+    // Pong: every (re)start begins at goalSeq 0; players.score (zeroed above)
+    // doubles as the goal tally, so timeout finish picks the leader generically.
+    this.ctx.storage.sql.exec(
+      "INSERT OR IGNORE INTO pong_state (id, goal_seq) VALUES (1, 0)",
+    );
+    this.ctx.storage.sql.exec(
+      "UPDATE pong_state SET goal_seq = 0 WHERE id = 1",
+    );
+
+    if (gameType === "ttt") {
+      this.resetTttState();
+    }
+
     this.ctx.storage.sql.exec(
       `UPDATE room_meta
        SET phase = 'countdown',
@@ -1221,6 +1494,10 @@ export class DuelRoom extends DurableObject<Env> {
     msg: Extract<DuelClientMessage, { type: "answer" }>,
     now: number,
   ): Promise<void> {
+    if (meta.game_type === "ttt") {
+      this.sendError(ws, "INVALID_MODE", "Answers are not valid in ttt mode", now);
+      return;
+    }
     if (meta.phase !== "playing") {
       this.sendError(ws, "NOT_PLAYING", "Match is not currently playing", now);
       return;
@@ -1423,6 +1700,398 @@ export class DuelRoom extends DurableObject<Env> {
         serverTime: now,
       });
     }
+  }
+
+  // --- Pong (host-authoritative air hockey) ---
+  // The host client simulates the ball and relays pong_ball at ~30Hz; the
+  // server only forwards, enforces goalSeq ordering, mirrors goals into
+  // players.score, and finishes the match at PONG_WIN_SCORE (or timeout).
+
+  private getPongGoalSeq(): number {
+    const rows = this.ctx.storage.sql
+      .exec<{ goal_seq: number }>("SELECT goal_seq FROM pong_state WHERE id = 1")
+      .toArray();
+    return rows[0]?.goal_seq ?? 0;
+  }
+
+  private pongScoresMap(players: PlayerRow[]): Record<string, number> {
+    const scores: Record<string, number> = {};
+    for (const p of players) {
+      scores[p.profile_id] = p.score;
+    }
+    return scores;
+  }
+
+  private handlePongMove(
+    ws: WebSocket,
+    meta: RoomMetaRow,
+    player: PlayerRow,
+    msg: Extract<DuelClientMessage, { type: "pong_move" }>,
+    now: number,
+  ): void {
+    if (meta.game_type !== "pong") return;
+    if (meta.phase !== "playing" && meta.phase !== "countdown") return;
+    if (typeof msg.paddleX !== "number" || !Number.isFinite(msg.paddleX)) return;
+    this.broadcast(
+      {
+        type: "pong_paddle",
+        profileId: player.profile_id,
+        paddleX: clampPongPaddleX(msg.paddleX),
+        serverTime: now,
+      },
+      ws,
+    );
+  }
+
+  private handlePongBall(
+    ws: WebSocket,
+    meta: RoomMetaRow,
+    player: PlayerRow,
+    msg: Extract<DuelClientMessage, { type: "pong_ball" }>,
+    now: number,
+  ): void {
+    // Host-authoritative: guest ball messages are silently ignored.
+    if (player.is_host !== 1) return;
+    if (meta.game_type !== "pong" || meta.phase !== "playing") return;
+    const b = msg.ball;
+    if (!b || typeof b !== "object") return;
+    const coords = [b.x, b.y, b.vx, b.vy];
+    if (!coords.every((v) => typeof v === "number" && Number.isFinite(v))) return;
+    if (typeof msg.seq !== "number" || !Number.isFinite(msg.seq)) return;
+    const clamp = (v: number, lo: number, hi: number) =>
+      Math.min(hi, Math.max(lo, v));
+    this.broadcast(
+      {
+        type: "pong_ball",
+        ball: {
+          x: clamp(b.x, -50, PONG_COURT_W + 50),
+          y: clamp(b.y, -50, PONG_COURT_H + 50),
+          vx: clamp(b.vx, -2000, 2000),
+          vy: clamp(b.vy, -2000, 2000),
+        },
+        seq: Math.trunc(msg.seq),
+        serverTime: now,
+      },
+      ws,
+    );
+  }
+
+  private async handlePongGoal(
+    ws: WebSocket,
+    meta: RoomMetaRow,
+    player: PlayerRow,
+    msg: Extract<DuelClientMessage, { type: "pong_goal" }>,
+    now: number,
+  ): Promise<void> {
+    // Host-authoritative: only the host may report goals.
+    if (player.is_host !== 1) return;
+    if (meta.game_type !== "pong" || meta.phase !== "playing") return;
+    if (typeof msg.scorerProfileId !== "string") return;
+    if (typeof msg.goalSeq !== "number" || !Number.isInteger(msg.goalSeq)) return;
+
+    const players = this.getPlayers();
+    const scorer = players.find((p) => p.profile_id === msg.scorerProfileId);
+    if (!scorer) return;
+
+    const currentSeq = this.getPongGoalSeq();
+    if (msg.goalSeq !== currentSeq + 1) {
+      // Stale/duplicate/out-of-order: resync the host instead of erroring, so
+      // a dropped goal never freezes the court.
+      this.send(ws, {
+        type: "pong_score",
+        scores: this.pongScoresMap(players),
+        goalSeq: currentSeq,
+        scorerProfileId: msg.scorerProfileId,
+        serverTime: now,
+      });
+      return;
+    }
+
+    this.ctx.storage.sql.exec(
+      "UPDATE pong_state SET goal_seq = ?1 WHERE id = 1",
+      msg.goalSeq,
+    );
+    this.ctx.storage.sql.exec(
+      "UPDATE players SET score = score + 1 WHERE profile_id = ?1",
+      scorer.profile_id,
+    );
+
+    const updatedPlayers = this.getPlayers();
+    this.broadcast({
+      type: "pong_score",
+      scores: this.pongScoresMap(updatedPlayers),
+      goalSeq: msg.goalSeq,
+      scorerProfileId: scorer.profile_id,
+      serverTime: now,
+    });
+    this.broadcast({
+      type: "score_update",
+      players: updatedPlayers.map((p) => ({
+        profileId: p.profile_id,
+        score: p.score,
+        streak: p.streak,
+        pullCount: p.pull_count,
+        questionsAnswered: p.questions_answered,
+      })),
+      netRopePosition: this.computeNetRopePosition(updatedPlayers),
+      serverTime: now,
+    });
+
+    const scorerNow = updatedPlayers.find(
+      (p) => p.profile_id === scorer.profile_id,
+    );
+    if (scorerNow && scorerNow.score >= PONG_WIN_SCORE) {
+      await this.finishMatch({
+        reason: "pong_win",
+        now,
+        forcedWinnerId: scorer.profile_id,
+      });
+    }
+  }
+
+  private async handleTttMove(
+    ws: WebSocket,
+    meta: RoomMetaRow,
+    player: PlayerRow,
+    msg: Extract<DuelClientMessage, { type: "ttt_move" }>,
+    now: number,
+  ): Promise<void> {
+    if (meta.game_type !== "ttt") {
+      this.sendError(ws, "INVALID_MODE", "tic-tac-toe moves are only valid in ttt mode", now);
+      return;
+    }
+    if (meta.phase !== "playing") {
+      this.sendError(ws, "NOT_PLAYING", "Match is not currently playing", now);
+      return;
+    }
+    if (meta.started_at === null || now < meta.started_at) {
+      this.sendError(ws, "MATCH_NOT_STARTED", "Match countdown has not finished", now);
+      return;
+    }
+    if (meta.ends_at !== null && now > meta.ends_at + ANSWER_GRACE_MS) {
+      this.sendError(ws, "TIME_EXPIRED", "Match time has expired", now);
+      return;
+    }
+
+    let row = this.getTttStateRow();
+    if (!row) {
+      this.resetTttState();
+      row = this.getTttStateRow();
+    }
+    if (!row) {
+      this.sendError(ws, "ROOM_NOT_FOUND", "tic-tac-toe state does not exist", now);
+      return;
+    }
+
+    const roundDecided = row.round_winner_id !== null || row.round_draw === 1;
+    if (roundDecided) {
+      this.broadcastTttState(now);
+      this.sendError(ws, "ROUND_OVER", "This round has already been decided", now);
+      return;
+    }
+
+    if (row.turn_profile_id !== player.profile_id) {
+      this.sendError(ws, "NOT_YOUR_TURN", "It is not your turn", now);
+      return;
+    }
+
+    const cellIndex = msg.cellIndex;
+    if (
+      typeof cellIndex !== "number" ||
+      !Number.isInteger(cellIndex) ||
+      cellIndex < 0 ||
+      cellIndex > 8
+    ) {
+      this.sendError(ws, "INVALID_CELL", "cellIndex must be an integer between 0 and 8", now);
+      return;
+    }
+
+    const board = this.parseTttBoard(row.board_json);
+    if (board[cellIndex] !== null) {
+      this.sendError(ws, "CELL_OCCUPIED", "That cell is already occupied", now);
+      return;
+    }
+
+    const players = this.getPlayers();
+    const host = players.find((p) => p.is_host === 1);
+    const guest = players.find((p) => p.is_host === 0);
+    const isHost = player.is_host === 1 || player.profile_id === meta.host_profile_id;
+    const symbol = isHost ? "X" : "O";
+    const nextBoard = applyTttMove(board, cellIndex, symbol);
+    if (!nextBoard) {
+      this.sendError(ws, "CELL_OCCUPIED", "That move is not allowed", now);
+      return;
+    }
+
+    const winner = getTttRoundWinner(nextBoard);
+    const roundsTotal = clampTttRounds(meta.question_count, DEFAULT_TTT_ROUNDS);
+    let hostWins = row.host_wins;
+    let guestWins = row.guest_wins;
+    let roundWinnerId: string | null = null;
+    let roundDraw = false;
+    let turnProfileId: string | null = null;
+    let roundWonByHost = false;
+    let roundWonByGuest = false;
+
+    if (winner === "X" || winner === "O") {
+      const winnerPlayer = winner === "X" ? host : guest;
+      roundWinnerId = winnerPlayer?.profile_id ?? null;
+      if (winner === "X") {
+        hostWins += 1;
+        roundWonByHost = true;
+        if (winnerPlayer) {
+          this.ctx.storage.sql.exec(
+            "UPDATE players SET score = ?1 WHERE profile_id = ?2",
+            hostWins,
+            winnerPlayer.profile_id,
+          );
+        }
+      } else {
+        guestWins += 1;
+        roundWonByGuest = true;
+        if (winnerPlayer) {
+          this.ctx.storage.sql.exec(
+            "UPDATE players SET score = ?1 WHERE profile_id = ?2",
+            guestWins,
+            winnerPlayer.profile_id,
+          );
+        }
+      }
+    } else if (winner === "draw") {
+      roundDraw = true;
+    } else {
+      const other = players.find((p) => p.profile_id !== player.profile_id);
+      turnProfileId = other?.profile_id ?? null;
+    }
+
+    this.saveTttStateRow({
+      board: nextBoard,
+      turnProfileId,
+      roundNumber: row.round_number,
+      starterProfileId: row.starter_profile_id,
+      hostWins,
+      guestWins,
+      roundWinnerId,
+      roundDraw,
+    });
+
+    this.ctx.storage.sql.exec(
+      "UPDATE room_meta SET last_activity_at = ?1 WHERE id = 1",
+      now,
+    );
+
+    // Clients must see the winning board before any match_end.
+    this.broadcastTttState(now);
+
+    if (roundWonByHost || roundWonByGuest) {
+      this.broadcastScoreUpdate(now);
+    }
+
+    const decided = winner !== null;
+    if (!decided) {
+      return;
+    }
+
+    const clinchedWinnerId =
+      hostWins > roundsTotal / 2
+        ? host?.profile_id ?? meta.host_profile_id
+        : guestWins > roundsTotal / 2
+          ? guest?.profile_id ?? null
+          : null;
+    const isFinalRound = row.round_number >= roundsTotal;
+
+    if (clinchedWinnerId) {
+      await this.finishMatch({
+        reason: "ttt_complete",
+        now,
+        forcedWinnerId: clinchedWinnerId,
+      });
+      return;
+    }
+
+    if (isFinalRound) {
+      let forcedWinnerId: string | null = null;
+      if (hostWins > guestWins) {
+        forcedWinnerId = host?.profile_id ?? meta.host_profile_id;
+      } else if (guestWins > hostWins) {
+        forcedWinnerId = guest?.profile_id ?? null;
+      }
+      await this.finishMatch({
+        reason: "ttt_complete",
+        now,
+        forcedWinnerId,
+      });
+    }
+  }
+
+  private async handleTttNextRound(
+    ws: WebSocket,
+    meta: RoomMetaRow,
+    player: PlayerRow,
+    msg: Extract<DuelClientMessage, { type: "ttt_next_round" }>,
+    now: number,
+  ): Promise<void> {
+    if (meta.game_type !== "ttt") {
+      this.sendError(ws, "INVALID_MODE", "tic-tac-toe is only valid in ttt mode", now);
+      return;
+    }
+
+    let row = this.getTttStateRow();
+    if (!row) {
+      this.resetTttState();
+      row = this.getTttStateRow();
+    }
+    if (!row) {
+      return;
+    }
+
+    const roundsTotal = clampTttRounds(meta.question_count, DEFAULT_TTT_ROUNDS);
+    const roundDecided = row.round_winner_id !== null || row.round_draw === 1;
+    const matchDecided = this.isTttMatchDecided(
+      row.host_wins,
+      row.guest_wins,
+      roundsTotal,
+      row.round_number,
+      row.round_winner_id,
+      row.round_draw === 1,
+    );
+
+    // Idempotent: duplicates / premature calls just re-broadcast the snapshot.
+    if (
+      !roundDecided ||
+      matchDecided ||
+      meta.phase !== "playing" ||
+      msg.round !== row.round_number ||
+      row.round_number >= roundsTotal
+    ) {
+      this.broadcastTttState(now);
+      return;
+    }
+
+    const players = this.getPlayers();
+    const hostId = players.find((p) => p.is_host === 1)?.profile_id ?? meta.host_profile_id;
+    const guestId = players.find((p) => p.is_host === 0)?.profile_id ?? null;
+    const starterProfileId =
+      row.starter_profile_id === hostId ? guestId ?? hostId : hostId;
+    const nextRound = row.round_number + 1;
+
+    this.saveTttStateRow({
+      board: createTttBoard(),
+      turnProfileId: starterProfileId,
+      roundNumber: nextRound,
+      starterProfileId,
+      hostWins: row.host_wins,
+      guestWins: row.guest_wins,
+      roundWinnerId: null,
+      roundDraw: false,
+    });
+
+    this.ctx.storage.sql.exec(
+      "UPDATE room_meta SET last_activity_at = ?1 WHERE id = 1",
+      now,
+    );
+
+    this.broadcastTttState(now);
   }
 
   private async handleRematchRequest(
@@ -1636,6 +2305,72 @@ export class DuelRoom extends DurableObject<Env> {
 
     const updatedPlayers = this.getPlayers();
     this.broadcastRematchState(updatedPlayers, now);
+  }
+
+  // Explicit leave: unlike a bare socket drop (which only forfeits via the
+  // ABANDON_TIMEOUT_MS alarm in countdown/playing), this finishes the match
+  // for the opponent immediately. Idempotent: finishMatch no-ops once the
+  // room is finished, so a double leave_game — or one sent right before the
+  // socket closes and handleSocketDisconnect also runs — cannot re-finish.
+  // In lobby/finished there is no match to end: just record presence, exactly
+  // like handleSocketDisconnect does in those phases (including no host
+  // promotion when the lobby host leaves — the remaining player keeps their
+  // is_host flag, mirroring a host socket-close today).
+  private async handleLeaveGame(
+    ws: WebSocket,
+    meta: RoomMetaRow,
+    player: PlayerRow,
+    now: number,
+  ): Promise<void> {
+    const opponent =
+      this.getPlayers().find((p) => p.profile_id !== player.profile_id) ??
+      null;
+
+    // Mark disconnected first so finishMatch's both-disconnected-forfeit
+    // check and the presence snapshot below see accurate state. Setting
+    // disconnected_at in lobby/finished is inert: scheduleNextAlarm only
+    // consumes it as an abandon deadline in countdown/playing.
+    this.ctx.storage.sql.exec(
+      "UPDATE players SET connected = 0, disconnected_at = ?1 WHERE profile_id = ?2",
+      now,
+      player.profile_id,
+    );
+
+    if (meta.phase === "lobby") {
+      this.ctx.storage.sql.exec(
+        "UPDATE room_meta SET last_activity_at = ?1 WHERE id = 1",
+        now,
+      );
+    }
+
+    const updatedPlayers = this.getPlayers();
+    this.broadcast(
+      {
+        type: "player_presence",
+        profileId: player.profile_id,
+        connected: false,
+        disconnectedAt: now,
+        players: updatedPlayers.map((p) => this.toPlayerSnapshot(p)),
+        serverTime: now,
+      },
+      ws,
+    );
+
+    if (
+      (meta.phase === "countdown" || meta.phase === "playing") &&
+      opponent
+    ) {
+      // Broadcasts match_end (reason "forfeit") to both sockets; the
+      // leaver's client navigates away on receipt/confirm anyway.
+      await this.finishMatch({
+        reason: "forfeit",
+        now,
+        forcedWinnerId: opponent.profile_id,
+      });
+      return;
+    }
+
+    await this.scheduleNextAlarm();
   }
 
   private async finishMatch(params: {
@@ -1981,6 +2716,14 @@ export class DuelRoom extends DurableObject<Env> {
           );
 
           const updatedMeta = this.getRoomMeta()!;
+          if (updatedMeta.game_type === "ttt") {
+            if (!this.getTttStateRow()) {
+              this.resetTttState();
+            }
+            this.broadcastTttState(now);
+            await this.scheduleNextAlarm();
+            return;
+          }
           for (const ws of this.ctx.getWebSockets()) {
             const attachment =
               ws.deserializeAttachment() as SocketAttachment | null;

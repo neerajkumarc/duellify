@@ -1,13 +1,22 @@
-import { View, Text, Modal, TouchableOpacity, StyleSheet } from "react-native";
+import { View, Text, Modal, TouchableOpacity, ScrollView, StyleSheet } from "react-native";
 import { colors, layout, spacing } from "../../constants/theme";
 import { CTAButton } from "../Button";
 
 interface GameTypePromptModalProps {
   visible: boolean;
   targetUser: { name: string } | null;
-  onSelectGame: (gameType: "math" | "tug" | "quiz" | "flags") => void;
+  onSelectGame: (gameType: "math" | "tug" | "quiz" | "flags" | "ttt" | "pong") => void;
   onClose: () => void;
 }
+
+const GAMES = [
+  { gameType: "math", color: colors.green, tagColor: colors.black, tag: "FAST-PACED", emoji: "🧮", title: "MATH DUEL", desc: "Outsmart your rival in calculations" },
+  { gameType: "tug", color: colors.orange, tagColor: colors.white, tag: "RAPID FIRE", emoji: "🪢", title: "TUG OF WAR", desc: "Solve fast, pull harder" },
+  { gameType: "quiz", color: colors.blue, tagColor: colors.black, tag: "AI POWERED", emoji: "🧠", title: "AI QUIZ", desc: "Any topic, AI-generated questions" },
+  { gameType: "flags", color: colors.yellow, tagColor: colors.black, tag: "GEOGRAPHY", emoji: "🌍", title: "FLAG GUESSING", desc: "Guess the country from its flag" },
+  { gameType: "ttt", color: colors.purple, tagColor: colors.white, tag: "STRATEGY", emoji: "❌⭕", title: "TIC TAC TOE", desc: "Three in a row wins the round" },
+  { gameType: "pong", color: colors.orange, tagColor: colors.white, tag: "REFLEX", emoji: "🏓", title: "PONG DUEL", desc: "Air hockey — first to 7 wins" },
+] as const;
 
 export function GameTypePromptModal({ visible, targetUser, onSelectGame, onClose }: GameTypePromptModalProps) {
   if (!visible || !targetUser) return null;
@@ -21,46 +30,66 @@ export function GameTypePromptModal({ visible, targetUser, onSelectGame, onClose
     >
       <View style={styles.userModalContainer}>
         <View style={styles.userModalCard}>
-          <Text style={{ fontSize: 48, marginBottom: spacing.sm }}>⚔️</Text>
-          <Text style={[styles.userModalName, { textAlign: "center", marginBottom: spacing.xs }]}>
-            CHALLENGE {targetUser.name}
-          </Text>
-          <Text style={{ fontFamily: "Anton_400Regular", color: colors.black + "80", fontSize: 14, textAlign: "center", marginBottom: spacing.md }}>
-            SELECT A GAME FOR YOUR DUEL
-          </Text>
-
-          {/* Game cards: 2 per row */}
-          <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", rowGap: spacing.sm, width: "100%" }}>
-            {([
-              { gameType: "math", color: colors.purple, tagColor: colors.white, tag: "FAST-PACED", title: "🧮 MATH DUEL", desc: "OUTSMART RIVAL IN CALCULATION" },
-              { gameType: "tug", color: colors.orange, tagColor: colors.white, tag: "RAPID FIRE", title: "🪢 TUG OF WAR", desc: "PULL THE ROPE BY SOLVING MATH FASTER" },
-              { gameType: "quiz", color: colors.blue, tagColor: colors.black, tag: "AI POWERED", title: "🧠 AI TOPIC QUIZ", desc: "CHALLENGE FRIEND ON ANY CUSTOM AI TOPIC" },
-              { gameType: "flags", color: colors.yellow, tagColor: colors.white, tag: "GEOGRAPHY", title: "🌍 FLAG GUESSING", desc: "GUESS THE COUNTRY FROM ITS FLAG" },
-            ] as const).map((g) => (
-              <TouchableOpacity
-                key={g.gameType}
-                onPress={() => onSelectGame(g.gameType)}
-                activeOpacity={0.8}
-                style={[styles.gameSelectCard, { borderColor: g.color, width: "48%", marginTop: 0, marginBottom: 0, minHeight: 104 }]}
-              >
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.gameSelectTag, { backgroundColor: g.color, color: g.tagColor }]}>{g.tag}</Text>
-                  <Text style={[styles.gameSelectTitle, { fontSize: 16 }]}>{g.title}</Text>
-                  <Text style={styles.gameSelectDesc}>{g.desc}</Text>
-                </View>
-              </TouchableOpacity>
-            ))}
+          <View style={styles.iconBadge}>
+            <Text style={{ fontSize: 34 }}>⚔️</Text>
           </View>
+          <Text
+            style={styles.userModalName}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.65}
+          >
+            CHALLENGE {targetUser.name.toUpperCase()}
+          </Text>
+          <Text style={styles.userModalSub}>SELECT A GAME FOR YOUR DUEL</Text>
 
-          {/* Cancel button */}
-          <View style={{ width: "100%", marginTop: spacing.md }}>
-            <CTAButton
-              label="CANCEL"
-              color="black"
-              variant="outline"
-              onPress={onClose}
-            />
-          </View>
+          <ScrollView
+            style={{ width: "100%", flexShrink: 1 }}
+            contentContainerStyle={{ paddingBottom: spacing.xs }}
+            showsVerticalScrollIndicator={false}
+          >
+            {/* Game tiles: 2 per row */}
+            <View style={styles.gameGrid}>
+              {GAMES.map((g) => (
+                <TouchableOpacity
+                  key={g.gameType}
+                  onPress={() => onSelectGame(g.gameType)}
+                  activeOpacity={0.85}
+                  style={[styles.gameSelectCard, { shadowColor: g.color }]}
+                >
+                  <View style={[styles.tileBubbleTL, { backgroundColor: g.color + "45" }]} />
+                  <View style={[styles.tileBubbleBR, { backgroundColor: g.color + "22" }]} />
+                  <Text
+                    style={[
+                      styles.tileEmoji,
+                      g.gameType === "ttt" ? { fontSize: 32 } : null,
+                    ]}
+                  >
+                    {g.emoji}
+                  </Text>
+                  <View style={styles.tileText}>
+                    <Text style={[styles.gameSelectTag, { backgroundColor: g.color, color: g.tagColor }]}>
+                      {g.tag}
+                    </Text>
+                    <Text style={styles.gameSelectTitle} numberOfLines={2}>
+                      {g.title}
+                    </Text>
+                    <Text style={styles.gameSelectDesc}>{g.desc}</Text>
+                  </View>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {/* Cancel button */}
+            <View style={{ width: "100%", marginTop: spacing.md }}>
+              <CTAButton
+                label="CANCEL"
+                color="black"
+                variant="outline"
+                onPress={onClose}
+              />
+            </View>
+          </ScrollView>
         </View>
       </View>
     </Modal>
@@ -73,16 +102,19 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(10, 10, 10, 0.7)",
     justifyContent: "center",
     alignItems: "center",
-    padding: spacing.xl,
+    padding: spacing.md,
   },
   userModalCard: {
     backgroundColor: colors.white,
     borderWidth: layout.cardBorderWidth,
     borderColor: colors.black,
     borderRadius: layout.borderRadius.xl,
-    padding: spacing.xl,
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.lg,
+    paddingBottom: spacing.md,
     width: "100%",
-    maxWidth: 340,
+    maxWidth: 560,
+    maxHeight: "94%",
     alignItems: "center",
     shadowColor: colors.black,
     shadowOffset: { width: 6, height: 6 },
@@ -90,41 +122,111 @@ const styles = StyleSheet.create({
     shadowRadius: 0,
     elevation: 5,
   },
+  iconBadge: {
+    width: 68,
+    height: 68,
+    borderRadius: 34,
+    backgroundColor: colors.yellow,
+    borderWidth: layout.cardBorderWidth,
+    borderColor: colors.black,
+    alignItems: "center",
+    justifyContent: "center",
+    marginBottom: spacing.md,
+    shadowColor: colors.black,
+    shadowOffset: { width: 3, height: 3 },
+    shadowOpacity: 1,
+    shadowRadius: 0,
+    elevation: 3,
+  },
   userModalName: {
     fontFamily: "Anton_400Regular",
-    fontSize: 24,
+    fontSize: 26,
     color: colors.black,
-    textTransform: "uppercase",
+    textAlign: "center",
+    marginBottom: spacing.xs,
+  },
+  userModalSub: {
+    fontFamily: "Anton_400Regular",
+    color: colors.black + "70",
+    fontSize: 13,
+    letterSpacing: 2,
+    textAlign: "center",
+    marginBottom: spacing.lg,
+  },
+  gameGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "space-between",
+    rowGap: spacing.md,
+    width: "100%",
   },
   gameSelectCard: {
-    width: "100%",
-    backgroundColor: colors.offwhite,
-    borderWidth: 2,
+    width: "48%",
+    height: 148,
+    backgroundColor: colors.white,
+    borderWidth: layout.cardBorderWidth,
     borderColor: colors.black,
-    borderRadius: layout.borderRadius.md,
-    padding: spacing.md,
-    marginBottom: spacing.xs,
+    borderRadius: layout.borderRadius.xl,
+    flexDirection: "row",
+    overflow: "hidden",
+    shadowOffset: { width: 4, height: 4 },
+    shadowOpacity: 1,
+    shadowRadius: 0,
+    elevation: 4,
+  },
+  tileBubbleTL: {
+    position: "absolute",
+    width: 132,
+    height: 132,
+    borderRadius: 66,
+    left: -36,
+    top: -28,
+  },
+  tileBubbleBR: {
+    position: "absolute",
+    width: 104,
+    height: 104,
+    borderRadius: 52,
+    right: -38,
+    bottom: -38,
+  },
+  tileEmoji: {
+    position: "absolute",
+    left: 2,
+    bottom: 8,
+    fontSize: 64,
+    transform: [{ rotate: "-6deg" }],
+  },
+  tileText: {
+    flex: 1,
+    marginLeft: "44%",
+    justifyContent: "center",
+    paddingVertical: spacing.sm,
+    paddingRight: spacing.xs,
   },
   gameSelectTag: {
     fontFamily: "Anton_400Regular",
-    fontSize: 10,
-    color: colors.white,
+    fontSize: 9,
     paddingHorizontal: spacing.sm,
-    paddingVertical: 2,
+    paddingVertical: 3,
     borderRadius: layout.borderRadius.pill,
+    overflow: "hidden",
     alignSelf: "flex-start",
-    marginBottom: 4,
+    marginBottom: 6,
     textTransform: "uppercase",
+    letterSpacing: 1,
   },
   gameSelectTitle: {
     fontFamily: "Anton_400Regular",
-    fontSize: 20,
+    fontSize: 19,
+    lineHeight: 22,
     color: colors.black,
-    marginBottom: 2,
+    marginBottom: 3,
   },
   gameSelectDesc: {
     fontFamily: "Anton_400Regular",
     fontSize: 11,
-    color: colors.black + "80",
+    lineHeight: 14,
+    color: colors.black + "70",
   },
 });

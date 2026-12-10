@@ -23,6 +23,7 @@ export type {
   QuestionPayload,
   RematchState,
   RoomPhase,
+  TttSnapshot,
 } from "../shared/protocol";
 
 export { MODE_DURATION_MS } from "../shared/protocol";
@@ -582,6 +583,14 @@ export class DuelRoomClient {
     );
   }
 
+  tttMove(cellIndex: number): void {
+    this.send({ type: "ttt_move", cellIndex }, false);
+  }
+
+  tttNextRound(round: number): void {
+    this.send({ type: "ttt_next_round", round }, true);
+  }
+
   requestRematch(tzOffsetMinutes?: number): void {
     this.send(
       {
@@ -594,6 +603,29 @@ export class DuelRoomClient {
 
   declineRematch(): void {
     this.send({ type: "rematch_decline" }, true);
+  }
+
+  leaveGame(): void {
+    this.send({ type: "leave_game" }, true);
+  }
+
+  // Pong: latest paddle position wins — never queued, dropped while offline.
+  pongMove(paddleX: number): void {
+    this.send({ type: "pong_move", paddleX }, false);
+  }
+
+  // Pong: host-only ball relay (~30Hz from the host sim loop) — never queued.
+  pongBall(
+    ball: { x: number; y: number; vx: number; vy: number },
+    seq: number,
+  ): void {
+    this.send({ type: "pong_ball", ball, seq }, false);
+  }
+
+  // Pong: host-only goal report. Queued while connecting like other control
+  // messages so a goal scored during a reconnect is not lost.
+  pongGoal(scorerProfileId: string, goalSeq: number): void {
+    this.send({ type: "pong_goal", scorerProfileId, goalSeq }, true);
   }
 
   subscribe(listener: (msg: DuelServerMessage) => void): () => void {

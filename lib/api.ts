@@ -218,6 +218,17 @@ export async function createProfile(input: {
   return data;
 }
 
+// Fresh public profile (incl. wins/losses/streak) for any player — used by
+// the profile modal, since presence rosters and cached list entries carry
+// no stats (or stale ones) and made the modal show a permanent 0W/0L.
+export async function getProfileById(profileId: string): Promise<Profile> {
+  const data = await apiFetch<{ profile: Profile }>(
+    `/api/profiles/${encodeURIComponent(profileId)}`,
+    { method: "GET" },
+  );
+  return data.profile;
+}
+
 export async function getMyProfile(): Promise<Profile> {
   const data = await apiFetch<{ profile: Profile }>("/api/profiles/me", {
     method: "GET",

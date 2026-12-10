@@ -36,7 +36,7 @@ import { colors, layout, spacing } from "../../constants/theme";
 import { CTAButton } from "../../components/Button";
 
 function parseGameType(raw?: string): GameType {
-    if (raw === "tug" || raw === "quiz" || raw === "math" || raw === "flags") {
+    if (raw === "tug" || raw === "quiz" || raw === "math" || raw === "flags" || raw === "ttt" || raw === "pong") {
         return raw;
     }
     return "math";
@@ -65,8 +65,8 @@ export default function LobbyScreen() {
     const [activeGameType, setActiveGameType] = useState<GameType>(initialParamGameType);
     const [topicInput, setTopicInput] = useState("General Knowledge");
     const [activeTopic, setActiveTopic] = useState("General Knowledge");
-    const [questionCount, setQuestionCount] = useState<number>(15);
-    const [activeQuestionCount, setActiveQuestionCount] = useState<number>(15);
+    const [questionCount, setQuestionCount] = useState<number>(initialParamGameType === "ttt" ? 3 : 15);
+    const [activeQuestionCount, setActiveQuestionCount] = useState<number>(initialParamGameType === "ttt" ? 3 : 15);
     const [isGenerating, setIsGenerating] = useState(false);
     const [roomError, setRoomError] = useState<string | null>(null);
 
@@ -261,7 +261,11 @@ export default function LobbyScreen() {
                     ? "General Knowledge"
                     : undefined,
             questionCount:
-                paramIsHost && (initialParamGameType === "quiz" || initialParamGameType === "flags") ? 15 : undefined,
+                paramIsHost && initialParamGameType === "ttt"
+                    ? 3
+                    : paramIsHost && (initialParamGameType === "quiz" || initialParamGameType === "flags")
+                      ? 15
+                      : undefined,
         });
 
         return () => {
@@ -286,9 +290,9 @@ export default function LobbyScreen() {
         router,
     ]);
 
-    // Debounced sync of quiz topic / flag questionCount changes from Host -> DuelRoom DO
+    // Debounced sync of quiz topic / flag questionCount / ttt rounds changes from Host -> DuelRoom DO
     useEffect(() => {
-        if (!effectiveIsHost || (activeGameType !== "quiz" && activeGameType !== "flags") || !hasEditedConfigRef.current) {
+        if (!effectiveIsHost || (activeGameType !== "quiz" && activeGameType !== "flags" && activeGameType !== "ttt") || !hasEditedConfigRef.current) {
             return;
         }
         const timer = setTimeout(() => {
@@ -299,7 +303,9 @@ export default function LobbyScreen() {
                           quizTopic: topicInput.trim() || "General Knowledge",
                           questionCount,
                       }
-                    : { gameType: "flags", questionCount }
+                    : activeGameType === "ttt"
+                      ? { gameType: "ttt", questionCount }
+                      : { gameType: "flags", questionCount }
             );
         }, 200);
         return () => clearTimeout(timer);
@@ -350,9 +356,14 @@ export default function LobbyScreen() {
             gameType: activeGameType,
             quizTopic: activeGameType === "quiz" ? resolvedTopic : undefined,
             questionCount:
-                activeGameType === "quiz" || activeGameType === "flags" ? questionCount : undefined,
+                activeGameType === "quiz" || activeGameType === "flags" || activeGameType === "ttt" ? questionCount : undefined,
         });
     }, [userName, activeGameType, topicInput, questionCount]);
+
+    const handleLeaveLobby = useCallback(() => {
+        clientRef.current?.leaveGame();
+        router.replace("/");
+    }, [router]);
 
     // Handle autostart for quick match matchmaking
     useEffect(() => {
@@ -390,6 +401,8 @@ export default function LobbyScreen() {
             tug: "Math Tug of War",
             quiz: "AI Quiz",
             flags: "Flag Guessing",
+            ttt: "Tic-Tac-Toe",
+            pong: "Pong",
         };
         try {
             await Share.share({
@@ -504,7 +517,7 @@ export default function LobbyScreen() {
         >
             {/* Header */}
             <View style={{ width: "100%", flexDirection: "row", alignItems: "center", marginBottom: spacing.lg }}>
-                <TouchableOpacity onPress={() => router.replace("/")} style={styles.backButton}>
+                <TouchableOpacity onPress={handleLeaveLobby} style={styles.backButton}>
                     <Text style={styles.backButtonText}>← BACK</Text>
                 </TouchableOpacity>
                 <Animated.View
@@ -518,7 +531,11 @@ export default function LobbyScreen() {
                               ? "AI QUIZ LOBBY"
                               : activeGameType === "flags"
                                 ? "FLAG GUESSING LOBBY"
-                                : "MATH DUEL LOBBY"}
+                                : activeGameType === "ttt"
+                                  ? "TIC TAC TOE LOBBY"
+                                  : activeGameType === "pong"
+                                    ? "PONG DUEL LOBBY"
+                                    : "MATH DUEL LOBBY"}
                     </Text>
                 </Animated.View>
             </View>
@@ -663,6 +680,101 @@ export default function LobbyScreen() {
                                         }}
                                     >
                                         {displayedQuestionCount} QUESTIONS MATCH
+                                    </Text>
+                                </View>
+                            )}
+                        </View>
+                    </View>
+                </Animated.View>
+            )}
+
+            {/* Tic Tac Toe rounds card */}
+            {activeGameType === "ttt" && (
+                <Animated.View
+                    entering={FadeInDown.delay(150).duration(400)}
+                    style={{ width: "100%", maxWidth: 360, marginBottom: spacing.lg }}
+                >
+                    <View
+                        style={[
+                            styles.playerCard,
+                            { backgroundColor: colors.white, flexDirection: "column", alignItems: "stretch", gap: 14 },
+                        ]}
+                    >
+                        <Text style={{ fontFamily: "Anton_400Regular", color: colors.black, fontSize: 16 }}>
+                            ❌⭕ TIC TAC TOE
+                        </Text>
+                        <View style={styles.topicDisplayContainer}>
+                            <Text style={styles.topicDisplayText}>THREE IN A ROW WINS THE ROUND</Text>
+                        </View>
+                        <View
+                            style={{
+                                borderTopWidth: 1.5,
+                                borderTopColor: colors.black + "20",
+                                paddingTop: 10,
+                                gap: 8,
+                            }}
+                        >
+                            <Text style={{ fontFamily: "Anton_400Regular", color: colors.black, fontSize: 14 }}>
+                                🎯 ROUNDS: {displayedQuestionCount}
+                            </Text>
+                            {effectiveIsHost ? (
+                                <View style={{ flexDirection: "row", gap: 8 }}>
+                                    {[1, 3, 5, 7].map((count) => {
+                                        const isSelected = questionCount === count;
+                                        return (
+                                            <TouchableOpacity
+                                                key={count}
+                                                onPress={() => handleQuestionCountChange(count)}
+                                                style={{
+                                                    flex: 1,
+                                                    backgroundColor: isSelected ? colors.green : colors.offwhite,
+                                                    borderWidth: 2,
+                                                    borderColor: colors.black,
+                                                    borderRadius: layout.borderRadius.md,
+                                                    paddingVertical: 6,
+                                                    alignItems: "center",
+                                                    shadowColor: colors.black,
+                                                    shadowOffset: {
+                                                        width: isSelected ? 2 : 0,
+                                                        height: isSelected ? 2 : 0,
+                                                    },
+                                                    shadowOpacity: 1,
+                                                    shadowRadius: 0,
+                                                }}
+                                            >
+                                                <Text
+                                                    style={{
+                                                        fontFamily: "Anton_400Regular",
+                                                        fontSize: 14,
+                                                        color: colors.black,
+                                                    }}
+                                                >
+                                                    {count}
+                                                </Text>
+                                            </TouchableOpacity>
+                                        );
+                                    })}
+                                </View>
+                            ) : (
+                                <View
+                                    style={{
+                                        backgroundColor: colors.offwhite,
+                                        borderWidth: 1.5,
+                                        borderColor: colors.black,
+                                        borderRadius: layout.borderRadius.md,
+                                        paddingVertical: 6,
+                                        paddingHorizontal: 12,
+                                        alignItems: "center",
+                                    }}
+                                >
+                                    <Text
+                                        style={{
+                                            fontFamily: "Anton_400Regular",
+                                            fontSize: 13,
+                                            color: colors.black,
+                                        }}
+                                    >
+                                        BEST OF {displayedQuestionCount} ROUNDS
                                     </Text>
                                 </View>
                             )}

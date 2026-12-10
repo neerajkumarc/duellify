@@ -59,6 +59,40 @@ describe("profiles, search, and leaderboard", () => {
     expect(alice.name).toBe("Alice");
   });
 
+  it("GET /api/profiles/:id returns fresh wins/losses/streak for another player (modal stats)", async () => {
+    const { profile: target } = await createTestProfile("StatTarget");
+    const { token: viewerToken } = await createTestProfile("StatViewer");
+
+    // Simulate persisted match results accumulating server-side.
+    await env.DB.prepare(
+      "UPDATE profiles SET wins = 7, losses = 3, streak_count = 4 WHERE id = ?1"
+    )
+      .bind(target.id)
+      .run();
+
+    const res = await apiFetch(`/api/profiles/${encodeURIComponent(target.id)}`, {
+      headers: authHeaders(viewerToken),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      profile: { id: string; name: string; wins: number; losses: number; streakCount: number };
+    };
+    expect(body.profile.id).toBe(target.id);
+    expect(body.profile.name).toBe("StatTarget");
+    expect(body.profile.wins).toBe(7);
+    expect(body.profile.losses).toBe(3);
+    expect(body.profile.streakCount).toBe(4);
+
+    // Unauthenticated and unknown-id requests are rejected.
+    const anonRes = await apiFetch(`/api/profiles/${encodeURIComponent(target.id)}`);
+    expect(anonRes.status).toBe(401);
+
+    const missingRes = await apiFetch("/api/profiles/does-not-exist", {
+      headers: authHeaders(viewerToken),
+    });
+    expect(missingRes.status).toBe(404);
+  });
+
   it("rejects stat mutations on PATCH /api/profiles/me", async () => {
     const { token } = await createTestProfile("StatTester");
 

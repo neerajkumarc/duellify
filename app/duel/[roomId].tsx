@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef } from "react";
-import { View, Text, StyleSheet, Modal, ScrollView, ActivityIndicator } from "react-native";
+import { View, Text, StyleSheet, Modal, ScrollView, ActivityIndicator, TouchableOpacity } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Animated, {
@@ -25,14 +25,26 @@ import {
     type QuestionPayload,
     type RematchState,
     type RoomPhase,
+    type TttSnapshot,
 } from "@/lib/realtime";
 import { colors, layout, spacing } from "../../constants/theme";
 import { CTAButton, AnswerButton } from "../../components/Button";
+import { PongCourt } from "../../components/PongCourt";
+import {
+    createServe,
+    stepBall,
+    clampPaddleX,
+    COURT_W,
+    COURT_H,
+    type BallState,
+    type PongSide,
+} from "../../shared/pong";
+import { getWinningLine } from "../../shared/tictactoe";
 
 const TUG_WIN_THRESHOLD = 5;
 
 function parseGameType(raw?: string): GameType {
-    if (raw === "tug" || raw === "quiz" || raw === "math" || raw === "flags") {
+    if (raw === "tug" || raw === "quiz" || raw === "math" || raw === "flags" || raw === "pong" || raw === "ttt") {
         return raw;
     }
     return "math";
@@ -117,6 +129,8 @@ export default function DuelScreen() {
     const [selectedOption, setSelectedOption] = useState<number | string | null>(null);
     const [correctOption, setCorrectOption] = useState<number | string | null>(null);
     const [currentQuestion, setCurrentQuestion] = useState<QuestionPayload | null>(null);
+    const [tttSnapshot, setTttSnapshot] = useState<TttSnapshot | null>(null);
+    const [tttPendingCell, setTttPendingCell] = useState<number | null>(null);
 
     // Opponent & Rematch State
     const [opponent, setOpponent] = useState<DuelPlayerSnapshot | null>(null);
@@ -128,6 +142,7 @@ export default function DuelScreen() {
     const [isGeneratingRematch, setIsGeneratingRematch] = useState<boolean>(false);
     const [matchResult, setMatchResult] = useState<MatchResultState | null>(null);
     const [roomError, setRoomError] = useState<string | null>(null);
+    const [showLeaveConfirm, setShowLeaveConfirm] = useState<boolean>(false);
 
     // Refs for WebSocket handlers & timers
     const clientRef = useRef<DuelRoomClient | null>(null);
@@ -136,6 +151,7 @@ export default function DuelScreen() {
     const activeGameTypeRef = useRef<GameType>(activeGameType);
     const revealTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const pendingQuestionRef = useRef<QuestionPayload | null>(null);
+    const tttNextRoundSentRef = useRef<string | null>(null);
 
     profileIdRef.current = profileId;
     phaseRef.current = phase;
@@ -144,6 +160,59 @@ export default function DuelScreen() {
     // Animations
     const scorePopScale = useSharedValue(1);
     const ropePositionShared = useSharedValue(0);
+
+    // --- Pong state (host-authoritative; see shared/pong.ts) ---
+    const [pongIsHost, setPongIsHost] = useState<boolean>(paramIsHost === "true");
+    const pongIsHostRef = useRef<boolean>(paramIsHost === "true");
+    const pongBallX = useSharedValue(COURT_W / 2);
+    const pongBallY = useSharedValue(COURT_H / 2);
+    const pongTopPaddleX = useSharedValue(COURT_W / 2);
+    const pongBottomPaddleX = useSharedValue(COURT_W / 2);
+    const pongBallRef = useRef<BallState>(createServe("bottom"));
+    const pongBallSeqRef = useRef<number>(0);
+    const pongGoalSeqRef = useRef<number>(0);
+    const pongMyPaddleRef = useRef<number>(COURT_W / 2);
+    const pongOppPaddleRef = useRef<number>(COURT_W / 2);
+    const pongLastMoveSendRef = useRef<number>(0);
+    const pongPauseUntilRef = useRef<number>(0);
+    const pongNextServeTowardRef = useRef<PongSide>("bottom");
+    const pongOpponentIdRef = useRef<string | null>(null);
+
+    const pongMySide: PongSide = pongIsHost ? "top" : "bottom";
+
+    const resetPongSim = useCallback(
+        (toward: PongSide = "bottom") => {
+            pongBallRef.current = createServe(toward);
+            pongBallSeqRef.current = 0;
+            pongPauseUntilRef.current = 0;
+            pongNextServeTowardRef.current = toward;
+            pongMyPaddleRef.current = COURT_W / 2;
+            pongOppPaddleRef.current = COURT_W / 2;
+            pongBallX.value = COURT_W / 2;
+            pongBallY.value = COURT_H / 2;
+            pongTopPaddleX.value = COURT_W / 2;
+            pongBottomPaddleX.value = COURT_W / 2;
+        },
+        [pongBallX, pongBallY, pongTopPaddleX, pongBottomPaddleX]
+    );
+
+    const handlePongPaddleMove = useCallback(
+        (canonicalX: number) => {
+            const clamped = clampPaddleX(canonicalX);
+            pongMyPaddleRef.current = clamped;
+            if (pongIsHostRef.current) {
+                pongTopPaddleX.value = clamped;
+            } else {
+                pongBottomPaddleX.value = clamped;
+            }
+            const now = Date.now();
+            if (now - pongLastMoveSendRef.current >= 33) {
+                pongLastMoveSendRef.current = now;
+                clientRef.current?.pongMove(clamped);
+            }
+        },
+        [pongTopPaddleX, pongBottomPaddleX]
+    );
 
     // 1. Load stored session
     useEffect(() => {
@@ -245,7 +314,11 @@ export default function DuelScreen() {
                         setQuestionsAnswered(me.questionsAnswered);
                         setQuestionIndex(me.questionIndex);
                         setMyRematchState(me.rematchState);
+                        // Server snapshot is authoritative for pong side/host sim.
+                        pongIsHostRef.current = me.isHost;
+                        setPongIsHost(me.isHost);
                     }
+                    pongOpponentIdRef.current = opp?.profileId ?? null;
 
                     setOpponent(opp);
                     if (opp) {
@@ -263,6 +336,11 @@ export default function DuelScreen() {
                         } else {
                             applyQuestion(msg.currentQuestion);
                         }
+                    }
+
+                    if (msg.ttt) {
+                        setTttSnapshot(msg.ttt);
+                        setTttPendingCell(null);
                     }
 
                     if (msg.phase === "finished") {
@@ -333,6 +411,9 @@ export default function DuelScreen() {
                     setSelectedOption(null);
                     setCorrectOption(null);
                     setCurrentQuestion(null);
+                    setTttSnapshot(null);
+                    setTttPendingCell(null);
+                    tttNextRoundSentRef.current = null;
                     setMatchResult(null);
                     setMyRematchState("none");
                     setOppRematchState("none");
@@ -352,6 +433,10 @@ export default function DuelScreen() {
                             : null
                     );
                     setPhase("countdown");
+                    if (msg.gameType === "pong") {
+                        pongGoalSeqRef.current = 0;
+                        resetPongSim("bottom");
+                    }
                     break;
                 }
 
@@ -403,6 +488,15 @@ export default function DuelScreen() {
                     break;
                 }
 
+                case "ttt_state": {
+                    setTttSnapshot(msg.ttt);
+                    setTttPendingCell(null);
+                    if (phaseRef.current === "countdown") {
+                        setPhase("playing");
+                    }
+                    break;
+                }
+
                 case "score_update": {
                     for (const p of msg.players) {
                         if (p.profileId === myId) {
@@ -423,6 +517,43 @@ export default function DuelScreen() {
                                       }
                                     : prev
                             );
+                        }
+                    }
+                    break;
+                }
+
+                case "pong_paddle": {
+                    if (msg.profileId === myId) break;
+                    const paddleX = clampPaddleX(msg.paddleX);
+                    pongOppPaddleRef.current = paddleX;
+                    if (pongIsHostRef.current) {
+                        pongBottomPaddleX.value = paddleX;
+                    } else {
+                        pongTopPaddleX.value = paddleX;
+                    }
+                    break;
+                }
+
+                case "pong_ball": {
+                    // Host simulates locally; the server excludes the sender,
+                    // but guard anyway so an echo can never fight the sim.
+                    if (pongIsHostRef.current) break;
+                    pongBallRef.current = { ...msg.ball };
+                    pongBallX.value = msg.ball.x;
+                    pongBallY.value = msg.ball.y;
+                    break;
+                }
+
+                case "pong_score": {
+                    // Authoritative goal tally — adopt server seq/scores verbatim
+                    // (also the resync path when the host's goalSeq diverged).
+                    pongGoalSeqRef.current = msg.goalSeq;
+                    for (const [pid, pts] of Object.entries(msg.scores)) {
+                        if (pid === myId) {
+                            setScore(pts);
+                        } else {
+                            setLastOpponentScore(pts);
+                            setOpponent((prev) => (prev ? { ...prev, score: pts } : prev));
                         }
                     }
                     break;
@@ -490,10 +621,16 @@ export default function DuelScreen() {
                         msg.code === "STALE_QUESTION" ||
                         msg.code === "INVALID_QUESTION_INDEX" ||
                         msg.code === "TIME_EXPIRED" ||
-                        msg.code === "QUIZ_ALREADY_FINISHED"
+                        msg.code === "QUIZ_ALREADY_FINISHED" ||
+                        msg.code === "NOT_YOUR_TURN" ||
+                        msg.code === "CELL_OCCUPIED" ||
+                        msg.code === "ROUND_OVER" ||
+                        msg.code === "INVALID_CELL" ||
+                        msg.code === "MATCH_NOT_STARTED"
                     ) {
                         setSelectedOption(null);
                         setCorrectOption(null);
+                        setTttPendingCell(null);
                     } else if (msg.code === "UNAUTHORIZED") {
                         router.replace("/");
                     } else if (msg.code === "ROOM_FULL") {
@@ -511,7 +648,7 @@ export default function DuelScreen() {
             gameType: initialGameType,
             quizTopic: initialGameType === "quiz" ? paramQuizTopic : undefined,
             questionCount:
-                (initialGameType === "quiz" || initialGameType === "flags") && paramQuestionCount
+                (initialGameType === "quiz" || initialGameType === "flags" || initialGameType === "ttt") && paramQuestionCount
                     ? Number(paramQuestionCount)
                     : undefined,
         });
@@ -581,6 +718,84 @@ export default function DuelScreen() {
         };
     });
 
+    // Announce my starting paddle position once play begins (both sides).
+    useEffect(() => {
+        if (activeGameType !== "pong" || phase !== "playing") return;
+        clientRef.current?.pongMove(pongMyPaddleRef.current);
+    }, [activeGameType, phase]);
+
+    // --- Pong host simulation (host is top, guest is bottom) ---
+    // Runs only while playing as the host. Ball/paddle positions live in
+    // refs + Reanimated shared values (no 60fps setState). Scores are NEVER
+    // updated locally here — server pong_score is the only source of truth.
+    useEffect(() => {
+        if (activeGameType !== "pong" || phase !== "playing" || !pongIsHost) return;
+
+        let raf = 0;
+        let lastTs = 0;
+        let lastBroadcastAt = 0;
+
+        const broadcastBall = (force = false) => {
+            const now = Date.now();
+            if (!force && now - lastBroadcastAt < 33) return;
+            lastBroadcastAt = now;
+            pongBallSeqRef.current += 1;
+            clientRef.current?.pongBall({ ...pongBallRef.current }, pongBallSeqRef.current);
+        };
+
+        const loop = (ts: number) => {
+            raf = requestAnimationFrame(loop);
+            if (lastTs === 0) lastTs = ts;
+            const dtMs = Math.min(ts - lastTs, 50);
+            lastTs = ts;
+
+            // Goal pause: hold a stationary center ball, then re-serve toward
+            // the player who just conceded.
+            if (Date.now() < pongPauseUntilRef.current) {
+                broadcastBall();
+                return;
+            }
+            if (pongPauseUntilRef.current !== 0) {
+                pongPauseUntilRef.current = 0;
+                pongBallRef.current = createServe(pongNextServeTowardRef.current);
+            }
+
+            const result = stepBall(
+                pongBallRef.current,
+                dtMs / 1000,
+                pongMyPaddleRef.current,
+                pongOppPaddleRef.current
+            );
+
+            if (result.goal) {
+                const conceder = result.goal;
+                const scorerSide: PongSide = conceder === "top" ? "bottom" : "top";
+                const scorerProfileId =
+                    scorerSide === "top" ? profileIdRef.current : pongOpponentIdRef.current;
+                if (scorerProfileId) {
+                    const nextSeq = pongGoalSeqRef.current + 1;
+                    pongGoalSeqRef.current = nextSeq;
+                    clientRef.current?.pongGoal(scorerProfileId, nextSeq);
+                }
+                pongNextServeTowardRef.current = conceder;
+                pongPauseUntilRef.current = Date.now() + 700;
+                pongBallRef.current = { x: COURT_W / 2, y: COURT_H / 2, vx: 0, vy: 0 };
+                pongBallX.value = COURT_W / 2;
+                pongBallY.value = COURT_H / 2;
+                broadcastBall(true);
+                return;
+            }
+
+            pongBallRef.current = result.ball;
+            pongBallX.value = result.ball.x;
+            pongBallY.value = result.ball.y;
+            broadcastBall();
+        };
+
+        raf = requestAnimationFrame(loop);
+        return () => cancelAnimationFrame(raf);
+    }, [activeGameType, phase, pongIsHost, pongBallX, pongBallY]);
+
     const handleAnswer = useCallback(
         (selectedAnswer: number | string) => {
             if (phase !== "playing") return;
@@ -594,6 +809,38 @@ export default function DuelScreen() {
         [phase, timeLeft, selectedOption, currentQuestion]
     );
 
+    const handleTttCellPress = useCallback(
+        (cellIndex: number) => {
+            if (activeGameType !== "ttt" || phase !== "playing") return;
+            if (!tttSnapshot || !clientRef.current || !profileId) return;
+            if (tttPendingCell !== null) return;
+            if (tttSnapshot.roundWinnerId !== null || tttSnapshot.roundDraw) return;
+            if (tttSnapshot.turnProfileId !== profileId) return;
+            if (tttSnapshot.board[cellIndex] !== null) return;
+            // No optimistic paint: pending only disables further taps until
+            // the server's ttt_state confirms the move (or an error clears it).
+            setTttPendingCell(cellIndex);
+            clientRef.current.tttMove(cellIndex);
+        },
+        [activeGameType, phase, tttSnapshot, tttPendingCell, profileId]
+    );
+
+    // After a round is decided (and the match is not), advance to the next
+    // round locally after a beat so players can see the winning board. Both
+    // clients may send this; the server treats duplicates as no-ops.
+    useEffect(() => {
+        if (activeGameType !== "ttt" || phase !== "playing" || !tttSnapshot) return;
+        if (tttSnapshot.matchDecided) return;
+        if (tttSnapshot.roundWinnerId === null && !tttSnapshot.roundDraw) return;
+        const sentKey = `${normalizedRoomId}:${tttSnapshot.round}`;
+        if (tttNextRoundSentRef.current === sentKey) return;
+        const timer = setTimeout(() => {
+            tttNextRoundSentRef.current = sentKey;
+            clientRef.current?.tttNextRound(tttSnapshot.round);
+        }, 1600);
+        return () => clearTimeout(timer);
+    }, [activeGameType, phase, tttSnapshot, normalizedRoomId]);
+
     const handleRequestRematch = () => {
         clientRef.current?.requestRematch();
     };
@@ -601,6 +848,53 @@ export default function DuelScreen() {
     const handleDeclineRematch = () => {
         clientRef.current?.declineRematch();
     };
+
+    const handleLeaveMatch = () => {
+        clientRef.current?.leaveGame();
+        setShowLeaveConfirm(false);
+        router.replace("/");
+    };
+
+    const leaveConfirmModal = (
+        <Modal
+            visible={showLeaveConfirm}
+            transparent={true}
+            animationType="fade"
+            onRequestClose={() => setShowLeaveConfirm(false)}
+        >
+            <View style={styles.challengeModalContainer}>
+                <View style={styles.challengeCard}>
+                    <Text style={styles.challengeIcon}>🚪</Text>
+                    <Text style={styles.challengeTitle}>LEAVE MATCH?</Text>
+                    <Text style={styles.challengeMsg}>
+                        Leave this match? Your opponent wins by forfeit.
+                    </Text>
+                    <View style={{ gap: spacing.sm, width: "100%" }}>
+                        <CTAButton label="🚪 LEAVE" color="wrong" onPress={handleLeaveMatch} />
+                        <CTAButton
+                            label="STAY"
+                            color="white"
+                            onPress={() => setShowLeaveConfirm(false)}
+                        />
+                    </View>
+                </View>
+            </View>
+        </Modal>
+    );
+
+    // Quiet top-left pill (like a back button) — deliberately not a big red
+    // CTA in the middle of the play area, so it never draws attention/blinks
+    // "leave" at the player mid-match.
+    const leavePill = (
+        <TouchableOpacity
+            onPress={() => setShowLeaveConfirm(true)}
+            activeOpacity={0.8}
+            style={styles.leavePill}
+            accessibilityLabel="Leave match"
+        >
+            <Text style={styles.leavePillText}>🚪 LEAVE</Text>
+        </TouchableOpacity>
+    );
 
     const scoreStyle = useAnimatedStyle(() => ({
         transform: [{ scale: scorePopScale.value }],
@@ -714,6 +1008,17 @@ export default function DuelScreen() {
                 >
                     GET READY
                 </Text>
+                <View
+                    style={{
+                        position: "absolute",
+                        top: spacing.xl,
+                        left: layout.screenPaddingH,
+                        zIndex: 10,
+                    }}
+                >
+                    {leavePill}
+                </View>
+                {leaveConfirmModal}
             </View>
         );
     }
@@ -785,6 +1090,19 @@ export default function DuelScreen() {
                     >
                         {statusTitle}
                     </Text>
+                    {matchResult?.reason === "pong_win" && (
+                        <Text
+                            style={{
+                                fontFamily: "Anton_400Regular",
+                                fontSize: 14,
+                                color: colors.white + "90",
+                                marginTop: spacing.xs,
+                                letterSpacing: 1,
+                            }}
+                        >
+                            {won ? "FIRST TO 7 — YOU WIN THE MATCH! 🏓" : "OPPONENT REACHED 7 GOALS 🏓"}
+                        </Text>
+                    )}
                     {matchResult?.reason === "forfeit" && (
                         <Text
                             style={{
@@ -1050,6 +1368,25 @@ export default function DuelScreen() {
     const oppDisplayedQuestions = opponent?.questionsAnswered ?? 0;
     const oppDisplayedName = opponent?.name || lastOpponentName || "Opponent";
 
+    // Tic-tac-toe derived display state (host is always X, guest is O)
+    const tttMyIsHost = opponent ? !opponent.isHost : paramIsHost === "true";
+    const tttMyWins = tttSnapshot ? (tttMyIsHost ? tttSnapshot.hostWins : tttSnapshot.guestWins) : score;
+    const tttOppWins = tttSnapshot ? (tttMyIsHost ? tttSnapshot.guestWins : tttSnapshot.hostWins) : oppDisplayedScore;
+    const tttWinningLine = tttSnapshot && tttSnapshot.roundWinnerId ? getWinningLine(tttSnapshot.board) : null;
+    const tttBanner = !tttSnapshot
+        ? "LOADING BOARD..."
+        : tttSnapshot.roundWinnerId
+          ? tttSnapshot.roundWinnerId === profileId
+              ? "YOU WON THE ROUND!"
+              : "OPPONENT WON THE ROUND"
+          : tttSnapshot.roundDraw
+            ? "ROUND DRAWN"
+            : tttSnapshot.turnProfileId === profileId
+              ? "YOUR TURN"
+              : tttSnapshot.turnProfileId
+                ? "OPPONENT'S TURN"
+                : "WAITING...";
+
     return (
         <View
             style={{
@@ -1060,6 +1397,11 @@ export default function DuelScreen() {
             <View style={{ flex: 1, paddingHorizontal: layout.screenPaddingH, paddingTop: spacing.xl }}>
                 {/* Header info */}
                 <View style={{ marginBottom: spacing.md }}>
+                    {/* Leave pill pinned top-left, above the score row */}
+                    <View style={{ marginBottom: spacing.sm }}>
+                        {leavePill}
+                        {leaveConfirmModal}
+                    </View>
                     {/* Points & Timer Row */}
                     <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
                         <Animated.View style={[scoreStyle, { flex: 1 }]}>
@@ -1201,8 +1543,156 @@ export default function DuelScreen() {
                     </View>
                 )}
 
-                {/* Waiting Screen (When user finished all finite questions ahead of opponent) */}
-                {(activeGameType === "quiz" || activeGameType === "flags") &&
+                {/* Pong court (host top / guest bottom air hockey) */}
+                {activeGameType === "pong" ? (
+                    <View style={{ flex: 1, justifyContent: "center", paddingBottom: spacing.lg }}>
+                        <PongCourt
+                            mySide={pongMySide}
+                            ballX={pongBallX}
+                            ballY={pongBallY}
+                            topPaddleX={pongTopPaddleX}
+                            bottomPaddleX={pongBottomPaddleX}
+                            myScore={score}
+                            oppScore={oppDisplayedScore}
+                            oppName={oppDisplayedName}
+                            onPaddleMove={handlePongPaddleMove}
+                        />
+                    </View>
+                ) : activeGameType === "ttt" ? (
+                    <View style={{ flex: 1, justifyContent: "center", alignItems: "center", paddingBottom: spacing.xl }}>
+                        {!tttSnapshot ? (
+                            <View
+                                style={{
+                                    backgroundColor: colors.white,
+                                    borderWidth: layout.cardBorderWidth,
+                                    borderColor: colors.black,
+                                    borderRadius: layout.borderRadius.xl,
+                                    paddingVertical: spacing.xl,
+                                    paddingHorizontal: spacing.md,
+                                    width: "100%",
+                                    minHeight: 180,
+                                    justifyContent: "center",
+                                    alignItems: "center",
+                                    gap: spacing.md,
+                                }}
+                            >
+                                <ActivityIndicator size="large" color={colors.black} />
+                                <Text style={{ fontFamily: "Anton_400Regular", fontSize: 22, color: colors.black, textAlign: "center" }}>
+                                    LOADING BOARD...
+                                </Text>
+                            </View>
+                        ) : (
+                            <View style={{ width: "100%", maxWidth: 360, alignItems: "center" }}>
+                                <View
+                                    style={{
+                                        backgroundColor:
+                                            tttSnapshot.roundWinnerId === profileId
+                                                ? colors.green
+                                                : tttSnapshot.roundWinnerId
+                                                  ? colors.wrong
+                                                  : tttSnapshot.turnProfileId === profileId
+                                                    ? colors.green
+                                                    : colors.purple,
+                                        borderWidth: layout.cardBorderWidth,
+                                        borderColor: colors.black,
+                                        borderRadius: layout.borderRadius.pill,
+                                        paddingVertical: spacing.sm,
+                                        paddingHorizontal: spacing.lg,
+                                        marginBottom: spacing.md,
+                                        shadowColor: colors.black,
+                                        shadowOffset: { width: 4, height: 4 },
+                                        shadowOpacity: 1,
+                                        shadowRadius: 0,
+                                        elevation: 4,
+                                    }}
+                                >
+                                    <Text style={{ fontFamily: "Anton_400Regular", fontSize: 20, color: colors.black, textAlign: "center" }}>
+                                        {tttBanner}
+                                    </Text>
+                                </View>
+
+                                <View
+                                    style={{
+                                        backgroundColor: colors.white,
+                                        borderWidth: layout.cardBorderWidth,
+                                        borderColor: colors.black,
+                                        borderRadius: layout.borderRadius.pill,
+                                        paddingVertical: spacing.xs,
+                                        paddingHorizontal: spacing.md,
+                                        marginBottom: spacing.lg,
+                                    }}
+                                >
+                                    <Text style={{ fontFamily: "Anton_400Regular", fontSize: 14, color: colors.black, textAlign: "center" }}>
+                                        {`ROUND ${tttSnapshot.round}/${tttSnapshot.roundsTotal} · YOU ${tttMyWins} — ${tttOppWins} OPP · YOU ARE ${tttMyIsHost ? "X" : "O"}`}
+                                    </Text>
+                                    <Text style={{ fontFamily: "Anton_400Regular", fontSize: 11, color: colors.black + "80", textAlign: "center" }}>
+                                        {tttSnapshot.starterProfileId === profileId
+                                            ? "YOU STARTED THIS ROUND"
+                                            : "OPPONENT STARTED THIS ROUND"}
+                                    </Text>
+                                </View>
+
+                                <View style={{ width: "100%", gap: spacing.sm }}>
+                                    {[0, 1, 2].map((row) => (
+                                        <View key={row} style={{ flexDirection: "row", gap: spacing.sm }}>
+                                            {[0, 1, 2].map((col) => {
+                                                const cellIndex = row * 3 + col;
+                                                const cell = tttSnapshot.board[cellIndex];
+                                                const isWinCell = tttWinningLine ? tttWinningLine.includes(cellIndex) : false;
+                                                const isDisabled =
+                                                    tttPendingCell !== null ||
+                                                    tttSnapshot.roundWinnerId !== null ||
+                                                    tttSnapshot.roundDraw ||
+                                                    tttSnapshot.turnProfileId !== profileId ||
+                                                    cell !== null;
+                                                return (
+                                                    <TouchableOpacity
+                                                        key={cellIndex}
+                                                        activeOpacity={0.85}
+                                                        disabled={isDisabled}
+                                                        onPress={() => handleTttCellPress(cellIndex)}
+                                                        style={{
+                                                            flex: 1,
+                                                            aspectRatio: 1,
+                                                            backgroundColor: isWinCell
+                                                                ? colors.yellow
+                                                                : cell === "X"
+                                                                  ? colors.green
+                                                                  : cell === "O"
+                                                                    ? colors.purple
+                                                                    : colors.white,
+                                                            borderWidth: layout.cardBorderWidth,
+                                                            borderColor: colors.black,
+                                                            borderRadius: layout.borderRadius.lg,
+                                                            justifyContent: "center",
+                                                            alignItems: "center",
+                                                            shadowColor: colors.black,
+                                                            shadowOffset: { width: 4, height: 4 },
+                                                            shadowOpacity: 1,
+                                                            shadowRadius: 0,
+                                                            elevation: 3,
+                                                            opacity: isDisabled && cell === null ? 0.75 : 1,
+                                                        }}
+                                                    >
+                                                        <Text style={{ fontFamily: "Anton_400Regular", fontSize: 52, lineHeight: 52, color: colors.black }}>
+                                                            {cell ?? ""}
+                                                        </Text>
+                                                    </TouchableOpacity>
+                                                );
+                                            })}
+                                        </View>
+                                    ))}
+                                </View>
+
+                                {(tttSnapshot.roundWinnerId !== null || tttSnapshot.roundDraw) && !tttSnapshot.matchDecided ? (
+                                    <Text style={{ fontFamily: "Anton_400Regular", fontSize: 13, color: colors.black + "80", marginTop: spacing.md, textAlign: "center" }}>
+                                        {`NEXT ROUND ${Math.min(tttSnapshot.roundsTotal, tttSnapshot.round + 1)} STARTS SOON — ${tttSnapshot.starterProfileId === profileId ? "OPPONENT" : "YOU"} WILL START`}
+                                    </Text>
+                                ) : null}
+                            </View>
+                        )}
+                    </View>
+                ) : (activeGameType === "quiz" || activeGameType === "flags") &&
                 questionsAnswered >= totalQuestions ? (
                     <View style={{ flex: 1, justifyContent: "center", alignItems: "center", paddingVertical: spacing.md }}>
                         {/* Animated Finish Banner */}
@@ -1484,6 +1974,28 @@ export default function DuelScreen() {
 }
 
 const styles = StyleSheet.create({
+    leavePill: {
+        alignSelf: "flex-start",
+        flexDirection: "row",
+        alignItems: "center",
+        backgroundColor: colors.white,
+        borderWidth: 2,
+        borderColor: colors.black,
+        borderRadius: layout.borderRadius.pill,
+        paddingHorizontal: spacing.md,
+        paddingVertical: 6,
+        shadowColor: colors.black,
+        shadowOffset: { width: 2, height: 2 },
+        shadowOpacity: 1,
+        shadowRadius: 0,
+        elevation: 2,
+    },
+    leavePillText: {
+        fontFamily: "Anton_400Regular",
+        fontSize: 13,
+        letterSpacing: 1,
+        color: colors.black,
+    },
     rematchStateContainer: {
         borderWidth: layout.cardBorderWidth,
         borderColor: colors.black,

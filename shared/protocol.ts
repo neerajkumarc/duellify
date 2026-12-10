@@ -1,15 +1,30 @@
-export type GameType = "math" | "tug" | "quiz" | "flags";
+export type GameType = "math" | "tug" | "quiz" | "flags" | "ttt" | "pong";
 export type RoomPhase = "lobby" | "countdown" | "playing" | "finished";
 export type PresenceStatus = "idle" | "in-lobby" | "in-game";
 export type RematchState = "none" | "requested" | "declined";
-export type MatchEndReason = "timeout" | "tug_win" | "quiz_complete" | "forfeit";
+export type MatchEndReason = "timeout" | "tug_win" | "quiz_complete" | "forfeit" | "ttt_complete" | "pong_win";
 
 export const MODE_DURATION_MS: Record<GameType, number> = {
   math: 60_000,
   tug: 60_000,
   quiz: 180_000,
   flags: 180_000,
+  ttt: 180_000,
+  pong: 180_000,
 };
+
+export interface TttSnapshot {
+  board: Array<null | "X" | "O">;
+  turnProfileId: string | null;
+  round: number;
+  roundsTotal: number;
+  hostWins: number;
+  guestWins: number;
+  roundWinnerId: string | null;
+  roundDraw: boolean;
+  matchDecided: boolean;
+  starterProfileId: string;
+}
 
 export interface QuestionPayload {
   index: number;
@@ -73,11 +88,36 @@ export type DuelClientMessage =
       selectedOption: number | string;
     }
   | {
+      type: "ttt_move";
+      cellIndex: number;
+    }
+  | {
+      type: "ttt_next_round";
+      round: number;
+    }
+  | {
+      type: "pong_move";
+      paddleX: number;
+    }
+  | {
+      type: "pong_ball";
+      ball: { x: number; y: number; vx: number; vy: number };
+      seq: number;
+    }
+  | {
+      type: "pong_goal";
+      scorerProfileId: string;
+      goalSeq: number;
+    }
+  | {
       type: "rematch_request";
       tzOffsetMinutes?: number;
     }
   | {
       type: "rematch_decline";
+    }
+  | {
+      type: "leave_game";
     }
   | {
       type: "ping";
@@ -100,6 +140,7 @@ export type DuelServerMessage =
       players: DuelPlayerSnapshot[];
       netRopePosition: number;
       currentQuestion: QuestionPayload | null;
+      ttt?: TttSnapshot | null;
       winnerId?: string | null;
       tied?: boolean;
       reason?: MatchEndReason | null;
@@ -152,6 +193,30 @@ export type DuelServerMessage =
       streak: number;
       pullCount: number;
       questionsAnswered: number;
+      serverTime: number;
+    }
+  | {
+      type: "ttt_state";
+      ttt: TttSnapshot;
+      serverTime: number;
+    }
+  | {
+      type: "pong_paddle";
+      profileId: string;
+      paddleX: number;
+      serverTime: number;
+    }
+  | {
+      type: "pong_ball";
+      ball: { x: number; y: number; vx: number; vy: number };
+      seq: number;
+      serverTime: number;
+    }
+  | {
+      type: "pong_score";
+      scores: Record<string, number>;
+      goalSeq: number;
+      scorerProfileId: string;
       serverTime: number;
     }
   | {
