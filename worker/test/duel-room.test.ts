@@ -61,6 +61,67 @@ describe("DuelRoom Durable Object", () => {
     ws2.close();
   });
 
+  it("keeps pinned host/gameType when the guest connects before the host (challenge race)", async () => {
+    const roomId = "CHALRACE";
+    const challenger = await createTestProfile("ChallengerOne");
+    const accepter = await createTestProfile("AccepterTwo");
+
+    // Server-side pre-creation, as PresenceHub does on challenge accept:
+    // challenger is host, game is flags.
+    const stub = env.DUEL_ROOM.get(env.DUEL_ROOM.idFromName(roomId));
+    const initRes = await stub.fetch("https://duel-room/init", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        roomId,
+        hostProfileId: challenger.profile.id,
+        gameType: "flags",
+      }),
+    });
+    expect(initRes.ok).toBe(true);
+
+    // Regression: the accepter (non-host) connecting FIRST used to become
+    // host and reset the game to math, while their URL still said flags.
+    const wsGuest = await connectWs<DuelServerMessage>(
+      `/ws/room/${roomId}`,
+      accepter.token
+    );
+    const guestState = await wsGuest.waitForType("room_state");
+    expect(guestState.gameType).toBe("flags");
+    expect(guestState.players).toHaveLength(1);
+    expect(guestState.players[0].profileId).toBe(accepter.profile.id);
+    expect(guestState.players[0].isHost).toBe(false);
+
+    const wsHost = await connectWs<DuelServerMessage>(
+      `/ws/room/${roomId}`,
+      challenger.token
+    );
+    const hostState = await wsHost.waitForType("room_state");
+    expect(hostState.gameType).toBe("flags");
+    expect(hostState.players).toHaveLength(2);
+    expect(
+      hostState.players.find((p) => p.profileId === challenger.profile.id)?.isHost
+    ).toBe(true);
+    expect(
+      hostState.players.find((p) => p.profileId === accepter.profile.id)?.isHost
+    ).toBe(false);
+
+    // Idempotent: a second init must not overwrite the pinned host/game.
+    const initAgain = await stub.fetch("https://duel-room/init", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        roomId,
+        hostProfileId: accepter.profile.id,
+        gameType: "math",
+      }),
+    });
+    expect(((await initAgain.json()) as { created: boolean }).created).toBe(false);
+
+    wsGuest.close();
+    wsHost.close();
+  });
+
   it("enforces anti-cheat guards (questionIndex, ends_at + 250ms) and hides answers", async () => {
     const roomId = "ANTI1234";
     const p1 = await createTestProfile("AntiHost");

@@ -1,10 +1,11 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import {
   DarkTheme,
   ThemeProvider,
 } from "@react-navigation/native";
 import "../global.css";
 import { useFonts, Anton_400Regular } from "@expo-google-fonts/anton";
+import { FontDisplay } from "expo-font";
 import { Stack } from "expo-router";
 import Head from "expo-router/head";
 import { StatusBar } from "expo-status-bar";
@@ -25,27 +26,99 @@ const customDark = {
 };
 
 export default function RootLayout() {
-  const [loaded] = useFonts({
-    Anton_400Regular,
+  // On web, load Anton from the preloaded same-origin copy in public/fonts
+  // (see app/+html.tsx preload link) with font-display: block, so the browser
+  // fetches it in parallel with the JS bundle instead of after React mounts.
+  const [loaded, fontError] = useFonts({
+    Anton_400Regular:
+      Platform.OS === "web"
+        ? { uri: "/fonts/Anton_400Regular.ttf", display: FontDisplay.BLOCK }
+        : Anton_400Regular,
   });
+  const [webFontReady, setWebFontReady] = useState(Platform.OS !== "web");
 
   useEffect(() => {
-    if (Platform.OS === "web" && "serviceWorker" in navigator) {
-      window.addEventListener("load", () => {
-        navigator.serviceWorker
-          .register("/sw.js")
-          .then((registration) => {
-            console.log("Service Worker registered with scope:", registration.scope);
-          })
-          .catch((error) => {
-            console.error("Service Worker registration failed:", error);
-          });
+    if (Platform.OS !== "web" || !loaded || webFontReady) return;
+    let cancelled = false;
+    const confirmLoaded = async () => {
+      try {
+        // expo-font resolves early on Safari/Firefox/Edge (its FontObserver
+        // finger-check is unsupported there), which rendered fallback-font
+        // text that visibly swapped once Anton arrived. Confirm against the
+        // Font Loading API instead; the timeout only guards a hung load.
+        const fonts = document.fonts;
+        if (fonts?.load) {
+          await Promise.race([
+            fonts.load('20px "Anton_400Regular"'),
+            new Promise((resolve) => setTimeout(resolve, 2500)),
+          ]);
+        }
+      } catch {
+        // Fall through and reveal the app rather than blocking forever.
+      }
+      if (!cancelled) setWebFontReady(true);
+    };
+    void confirmLoaded();
+    return () => {
+      cancelled = true;
+    };
+  }, [loaded, webFontReady]);
+
+  // Service worker registration + self-update. The SW precaches the bundle
+  // with skipWaiting/clientsClaim, so after a deploy a new SW takes control
+  // in the background — but an already-open page keeps running the OLD JS
+  // until it reloads (e.g. users kept seeing the pre-launch greyed-out
+  // "COMING SOON" Flag Guessing card long after flags went live). Force an
+  // update check on load and reload once when a new SW claims the page, so
+  // stale tabs land on the fresh bundle by themselves. The reload is limited
+  // to the home route so it never yanks a player mid-lobby/mid-duel, and to
+  // once per session to avoid any reload loop.
+  useEffect(() => {
+    if (Platform.OS !== "web" || !("serviceWorker" in navigator)) return;
+
+    const RELOAD_FLAG = "duellify-sw-reloaded";
+    const hadControllerOnLoad = !!navigator.serviceWorker.controller;
+
+    const onControllerChange = () => {
+      if (!hadControllerOnLoad) return; // first-ever SW claim: page is already fresh
+      if (window.location.pathname !== "/") return; // never interrupt a lobby/duel
+      try {
+        if (sessionStorage.getItem(RELOAD_FLAG)) return;
+        sessionStorage.setItem(RELOAD_FLAG, "1");
+      } catch {
+        return;
+      }
+      window.location.reload();
+    };
+    navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
+
+    let updateTimer: ReturnType<typeof setInterval> | null = null;
+    navigator.serviceWorker
+      .register("/sw.js")
+      .then((registration) => {
+        // Don't trust HTTP cache for the SW script check.
+        registration.update().catch(() => {});
+        updateTimer = setInterval(
+          () => registration.update().catch(() => {}),
+          30 * 60 * 1000,
+        );
+      })
+      .catch((error) => {
+        console.error("Service Worker registration failed:", error);
       });
-    }
+
+    return () => {
+      navigator.serviceWorker.removeEventListener("controllerchange", onControllerChange);
+      if (updateTimer) clearInterval(updateTimer);
+    };
   }, []);
 
-  if (!loaded) {
-    return null;
+  // Paint nothing (but the themed background) until Anton is actually usable:
+  // any text rendered with the fallback font now would visibly swap fonts a
+  // frame later. If font loading errored, reveal the app with fallback fonts
+  // instead of blocking forever.
+  if ((!loaded && !fontError) || (Platform.OS === "web" && loaded && !webFontReady)) {
+    return <View style={{ flex: 1, backgroundColor: colors.black }} />;
   }
 
   return (

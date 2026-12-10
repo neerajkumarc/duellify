@@ -9,6 +9,7 @@ import type {
 import type { Env } from "../env";
 import { errorResponse, generateRoomCode } from "../utils/http";
 import type { JoinQueueResult } from "./MatchmakerDO";
+import { initializeDuelRoom } from "./DuelRoom";
 
 interface PresenceAttachment {
   profileId: string;
@@ -512,6 +513,15 @@ export class PresenceHubDO extends DurableObject<Env> {
           ? pending.game_type
           : "math") as GameType;
 
+        // Fix host (challenger) and gameType in the room BEFORE either player
+        // connects — otherwise whoever connected first became host with the
+        // default "math" game, overriding the challenged game in the lobby.
+        await initializeDuelRoom(this.env, {
+          roomId,
+          hostProfileId: fromProfileId,
+          gameType,
+        });
+
         this.sendToProfile(fromProfileId, {
           type: "challenge_accepted",
           challengeId,
@@ -684,6 +694,13 @@ export class PresenceHubDO extends DurableObject<Env> {
             } satisfies PresenceAttachment);
           }
         }
+
+        // Same race as challenges: pin host/gameType before either connects.
+        await initializeDuelRoom(this.env, {
+          roomId: result.roomId,
+          hostProfileId: result.hostId,
+          gameType: result.gameType,
+        });
 
         this.sendToProfile(result.hostId, {
           type: "quick_match_found",

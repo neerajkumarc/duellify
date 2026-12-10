@@ -571,7 +571,7 @@ export default function HomeScreen() {
 
   const handleCreateRoom = async () => {
     try {
-      const { roomId } = await createRoom();
+      const { roomId } = await createRoom(selectedGame);
       router.push({
         pathname: "/lobby/[roomId]",
         params: { roomId, isHost: "true", gameType: selectedGame },

@@ -198,8 +198,30 @@ export default {
       }
     }
 
-    return env.ASSETS
-      ? env.ASSETS.fetch(request)
-      : errorResponse("Not found", 404);
+    if (!env.ASSETS) {
+      return errorResponse("Not found", 404);
+    }
+
+    const assetResponse = await env.ASSETS.fetch(request);
+
+    // The HTML shell and the service worker script must always be
+    // revalidated: if either is served from a stale HTTP cache, clients keep
+    // booting an old bundle (e.g. the greyed-out pre-launch Flag Guessing
+    // card) long after a deploy. Hashed JS/CSS assets stay cacheable — only
+    // the entry points are pinned to no-cache.
+    const isServiceWorker = url.pathname === "/sw.js";
+    const isHtml =
+      assetResponse.headers.get("content-type")?.includes("text/html") ?? false;
+    if (isServiceWorker || isHtml) {
+      const headers = new Headers(assetResponse.headers);
+      headers.set("Cache-Control", "no-cache");
+      return new Response(assetResponse.body, {
+        status: assetResponse.status,
+        statusText: assetResponse.statusText,
+        headers,
+      });
+    }
+
+    return assetResponse;
   },
 };

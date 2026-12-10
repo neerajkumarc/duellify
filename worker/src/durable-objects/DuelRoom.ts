@@ -19,6 +19,7 @@ import {
   clampTzOffsetMinutes,
   computeUpdatedPlayerStats,
 } from "../utils/streaks";
+import { errorResponse, jsonResponse, parseJsonBody } from "../utils/http";
 
 const COUNTDOWN_MS = 3_000;
 const ANSWER_GRACE_MS = 250;
@@ -159,6 +160,35 @@ function extractRoomId(request: Request): string {
   const parts = pathname.split("/").filter(Boolean);
   const last = parts[parts.length - 1];
   return last ? decodeURIComponent(last).toUpperCase() : "ROOM";
+}
+
+// Pre-create a duel room server-side so host/gameType are fixed before any
+// player socket connects (see initializeRoom). Best-effort: on failure the
+// first-connect fallback in fetch() still creates the room, so callers must
+// not fail the user flow on an init error.
+export async function initializeDuelRoom(
+  env: Pick<Env, "DUEL_ROOM">,
+  input: {
+    roomId: string;
+    hostProfileId: string;
+    gameType?: GameType;
+    quizTopic?: string;
+    questionCount?: number;
+  },
+): Promise<void> {
+  try {
+    const stub = env.DUEL_ROOM.get(env.DUEL_ROOM.idFromName(input.roomId));
+    const res = await stub.fetch("https://duel-room/init", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) {
+      console.error(`initializeDuelRoom(${input.roomId}): init failed with ${res.status}`);
+    }
+  } catch (err) {
+    console.error(`initializeDuelRoom(${input.roomId}): init threw`, err);
+  }
 }
 
 export class DuelRoom extends DurableObject<Env> {
@@ -505,7 +535,93 @@ export class DuelRoom extends DurableObject<Env> {
     await this.ctx.storage.setAlarm(next.at);
   }
 
+  private createRoomMeta(
+    roomId: string,
+    hostProfileId: string,
+    gameType: GameType,
+    quizTopic: string,
+    questionCount: number,
+    now: number,
+  ): RoomMetaRow {
+    const seed = roomIdToSeed(roomId) || 1;
+    this.ctx.storage.sql.exec(
+      `INSERT INTO room_meta (
+        id, room_id, host_profile_id, game_type, phase, quiz_topic,
+        question_count, seed, rematch_count, started_at, ends_at,
+        created_at, last_activity_at, stats_persisted, is_generating
+      ) VALUES (1, ?1, ?2, ?3, 'lobby', ?4, ?5, ?6, 0, NULL, NULL, ?7, ?7, 0, 0)`,
+      roomId,
+      hostProfileId,
+      gameType,
+      quizTopic,
+      questionCount,
+      seed,
+      now,
+    );
+    return this.getRoomMeta()!;
+  }
+
+  // Server-side-only room pre-creation (POST /init via stub.fetch, never
+  // routed from the public worker entrypoint). Challenge/quick-match/room
+  // creation flows call this BEFORE telling either player to connect, so the
+  // room's host and gameType are fixed up front. Previously the first player
+  // to open a socket became host with gameType "math" (no query param), so if
+  // the challenged player connected first, host flipped to them and the
+  // challenged game (e.g. flags) was silently replaced by MathDuel while the
+  // lobby URL still said ?gameType=flags. Idempotent: first init wins.
+  async initializeRoom(input: {
+    roomId: string;
+    hostProfileId: string;
+    gameType?: GameType;
+    quizTopic?: string;
+    questionCount?: number;
+  }): Promise<{ created: boolean }> {
+    return this.ctx.blockConcurrencyWhile(async () => {
+      this.ensureSchema();
+      if (this.getRoomMeta()) {
+        return { created: false };
+      }
+      this.createRoomMeta(
+        input.roomId,
+        input.hostProfileId,
+        isValidGameType(input.gameType) ? input.gameType : "math",
+        normalizeQuizTopic(input.quizTopic, DEFAULT_QUIZ_TOPIC),
+        clampQuestionCount(input.questionCount, MIN_QUIZ_QUESTIONS),
+        Date.now(),
+      );
+      await this.scheduleNextAlarm();
+      return { created: true };
+    });
+  }
+
   async fetch(request: Request): Promise<Response> {
+    const pathname = new URL(request.url).pathname;
+    if (request.method === "POST" && pathname === "/init") {
+      const body = await parseJsonBody<{
+        roomId?: unknown;
+        hostProfileId?: unknown;
+        gameType?: unknown;
+        quizTopic?: unknown;
+        questionCount?: unknown;
+      }>(request);
+      const roomId =
+        typeof body?.roomId === "string" ? body.roomId.trim().toUpperCase() : "";
+      const hostProfileId =
+        typeof body?.hostProfileId === "string" ? body.hostProfileId.trim() : "";
+      if (!body || !roomId || !hostProfileId) {
+        return errorResponse("roomId and hostProfileId are required", 400);
+      }
+      const result = await this.initializeRoom({
+        roomId,
+        hostProfileId,
+        gameType: isValidGameType(body.gameType) ? body.gameType : undefined,
+        quizTopic: typeof body.quizTopic === "string" ? body.quizTopic : undefined,
+        questionCount:
+          typeof body.questionCount === "number" ? body.questionCount : undefined,
+      });
+      return jsonResponse({ ok: true, ...result }, 200);
+    }
+
     const upgradeHeader = request.headers.get("Upgrade");
     if (!upgradeHeader || upgradeHeader.toLowerCase() !== "websocket") {
       return new Response("Expected Upgrade: websocket", { status: 426 });
@@ -576,25 +692,19 @@ export class DuelRoom extends DurableObject<Env> {
       } satisfies SocketAttachment);
 
       if (!meta) {
+        // Fallback for rooms nobody pre-created via /init (direct socket
+        // connect): first connecter hosts, gameType from the connect query.
         const initialGameType: GameType = isValidGameType(queryGameType)
           ? queryGameType
           : "math";
-        const seed = roomIdToSeed(roomId) || 1;
-        this.ctx.storage.sql.exec(
-          `INSERT INTO room_meta (
-            id, room_id, host_profile_id, game_type, phase, quiz_topic,
-            question_count, seed, rematch_count, started_at, ends_at,
-            created_at, last_activity_at, stats_persisted, is_generating
-          ) VALUES (1, ?1, ?2, ?3, 'lobby', ?4, ?5, ?6, 0, NULL, NULL, ?7, ?7, 0, 0)`,
+        meta = this.createRoomMeta(
           roomId,
           profileId,
           initialGameType,
           DEFAULT_QUIZ_TOPIC,
           MIN_QUIZ_QUESTIONS,
-          seed,
           now,
         );
-        meta = this.getRoomMeta()!;
       } else if (meta.phase === "lobby") {
         this.ctx.storage.sql.exec(
           "UPDATE room_meta SET last_activity_at = ?1 WHERE id = 1",

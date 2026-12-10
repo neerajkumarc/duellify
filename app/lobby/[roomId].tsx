@@ -135,7 +135,7 @@ export default function LobbyScreen() {
         void presence.connect(authToken);
         presence.setStatus("in-lobby");
 
-        const client = new DuelRoomClient(normalizedRoomId);
+        const client = new DuelRoomClient(normalizedRoomId, { gameType: initialParamGameType });
         clientRef.current = client;
 
         const navigateToDuel = (params: {
@@ -252,7 +252,10 @@ export default function LobbyScreen() {
 
         void client.connect(authToken);
         client.join({
-            gameType: paramIsHost || autoStart === "true" ? initialParamGameType : undefined,
+            // Always carry the URL's gameType (e.g. ?gameType=flags from a
+            // challenge): the server only applies it for the host, but sending
+            // it from both sides keeps client and room_state in agreement.
+            gameType: initialParamGameType,
             quizTopic:
                 paramIsHost && initialParamGameType === "quiz"
                     ? "General Knowledge"

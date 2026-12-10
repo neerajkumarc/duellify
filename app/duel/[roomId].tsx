@@ -196,7 +196,7 @@ export default function DuelScreen() {
         void presence.connect(authToken);
         presence.setStatus("in-game");
 
-        const client = new DuelRoomClient(normalizedRoomId);
+        const client = new DuelRoomClient(normalizedRoomId, { gameType: initialGameType });
         clientRef.current = client;
 
         const clearRevealState = () => {
@@ -1447,11 +1447,12 @@ export default function DuelScreen() {
                             }}
                         >
                             {currentQuestion.options.map((option, i) => {
-                                let state: "default" | "selected" | "correct" | "wrong" | "disabled" = "default";
-                                if (selectedOption !== null) {
-                                    if (correctOption === null) {
-                                        state = matchesOption(option, selectedOption) ? "selected" : "disabled";
-                                    } else if (matchesOption(option, correctOption)) {
+                                // No intermediate "selected" paint: options stay in their
+                                // default look while the answer_result is in flight, then
+                                // jump straight to correct (green) / wrong (red).
+                                let state: "default" | "correct" | "wrong" | "disabled" = "default";
+                                if (selectedOption !== null && correctOption !== null) {
+                                    if (matchesOption(option, correctOption)) {
                                         state = "correct";
                                     } else if (
                                         matchesOption(option, selectedOption) &&

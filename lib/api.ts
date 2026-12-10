@@ -336,10 +336,11 @@ export async function removeFriendship(friendshipId: string): Promise<{
   });
 }
 
-export async function createRoom(): Promise<{ roomId: string }> {
+export async function createRoom(gameType?: string): Promise<{ roomId: string }> {
   return apiFetch<{ roomId: string }>("/api/rooms", {
     method: "POST",
     auth: true,
+    body: JSON.stringify({ gameType }),
   });
 }
 

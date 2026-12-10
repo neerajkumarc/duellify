@@ -6,7 +6,7 @@ const AnimatedTouchableOpacity = Animated.createAnimatedComponent(TouchableOpaci
 
 interface AnswerButtonProps {
   label: string;
-  state?: 'default' | 'selected' | 'correct' | 'wrong' | 'disabled';
+  state?: 'default' | 'correct' | 'wrong' | 'disabled';
   onPress: () => void;
   disabled?: boolean;
 }
@@ -22,7 +22,6 @@ export function AnswerButton({ label, state = 'default', onPress, disabled }: An
 
   const getBackgroundColor = () => {
     switch (state) {
-      case 'selected': return colors.black;
       case 'correct': return colors.green;
       case 'wrong': return colors.wrong;
       case 'disabled': return colors.offwhite;
@@ -31,7 +30,7 @@ export function AnswerButton({ label, state = 'default', onPress, disabled }: An
   };
 
   const getTextColor = () => {
-    if (state === 'wrong' || state === 'selected') return colors.white;
+    if (state === 'wrong') return colors.white;
     return colors.black;
   };
 

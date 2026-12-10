@@ -441,6 +441,7 @@ export function getSharedPresenceClient(): PresenceClient {
 
 export class DuelRoomClient {
   readonly roomId: string;
+  private readonly connectGameType?: GameType;
 
   private ws: WebSocket | null = null;
   private tokenOverride: string | null = null;
@@ -460,8 +461,9 @@ export class DuelRoomClient {
 
   private readonly messageListeners = new Set<(msg: DuelServerMessage) => void>();
 
-  constructor(roomId: string) {
+  constructor(roomId: string, options?: { gameType?: GameType }) {
     this.roomId = roomId.trim().toUpperCase();
+    this.connectGameType = options?.gameType;
   }
 
   private getServerNow(): number {
@@ -644,7 +646,13 @@ export class DuelRoomClient {
         return;
       }
 
-      const url = `${getWsBaseUrl()}/ws/room/${encodeURIComponent(this.roomId)}?token=${encodeURIComponent(token)}`;
+      // gameType in the connect query lets the room seed the right game if
+      // this socket happens to create the room (fallback path; rooms are
+      // normally pre-created server-side with host + gameType pinned).
+      const gameTypeQuery = this.connectGameType
+        ? `&gameType=${encodeURIComponent(this.connectGameType)}`
+        : "";
+      const url = `${getWsBaseUrl()}/ws/room/${encodeURIComponent(this.roomId)}?token=${encodeURIComponent(token)}${gameTypeQuery}`;
       const socket = new WebSocket(url);
       this.ws = socket;
 
