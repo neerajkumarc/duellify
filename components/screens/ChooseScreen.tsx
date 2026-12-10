@@ -23,7 +23,7 @@ interface ChooseScreenProps {
   myProfile: Profile | null;
   pendingCount: number;
   onlineProfiles: OnlineProfileItem[];
-  setSelectedGame: (game: "math" | "tug" | "quiz" | "flags" | "ttt" | "pong") => void;
+  setSelectedGame: (game: "math" | "tug" | "quiz" | "flags" | "ttt") => void;
   setSelectedUser: (user: OnlineProfileItem) => void;
   setShowUserModal: (val: boolean) => void;
   setScreenState: (screen: "onboarding" | "choose" | "duel-options" | "friends-list" | "leaderboard" | "streak") => void;
@@ -350,52 +350,28 @@ export function ChooseScreen({
           </TouchableOpacity>
         </Animated.View>
 
-        {/* Pong Duel Card */}
+        {/* Custom Topic Card (right cell beside Tic Tac Toe) */}
         <Animated.View entering={FadeInDown.delay(210).springify()} style={{ width: "50%", paddingLeft: 6 }}>
-          <TouchableOpacity
-            onPress={() => {
-              setSelectedGame("pong");
-              setScreenState("duel-options");
-            }}
-            activeOpacity={0.85}
-            style={styles.gameTile}
-          >
-            <View style={[styles.tileAccentCircle, { backgroundColor: colors.orange + "45" }]} />
-            <View style={[styles.tileAccentCircleBR, { backgroundColor: colors.orange + "22" }]} />
-            <Text style={styles.tileEmoji}>🏓</Text>
-            <View style={styles.tileText}>
-              <Tag label="REFLEX" color="orange" fontSize={9} style={{ marginBottom: 6 }} />
-              <Text style={styles.tileTitle} numberOfLines={2}>PONG DUEL</Text>
-              <Text style={styles.tileSubtitle}>AIR HOCKEY · FIRST TO 7</Text>
-            </View>
-          </TouchableOpacity>
-        </Animated.View>
-        </View>
-
-        {/* Custom Topic Card (full-width strip below the grid) */}
-        <Animated.View entering={FadeInDown.delay(225).springify()} style={{ marginTop: 12 }}>
           <TouchableOpacity
             onPress={() => {
               setSelectedGame("quiz");
               setScreenState("duel-options");
             }}
             activeOpacity={0.85}
-            style={[styles.card, { backgroundColor: colors.white, marginBottom: 0, padding: spacing.md }]}
+            style={styles.gameTile}
           >
-            <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.md }}>
-              <View style={[styles.tileEmojiBadge, { backgroundColor: colors.purple, width: 52, height: 52, borderRadius: 26, marginBottom: 0 }]}>
-                <Text style={{ fontSize: 26 }}>🎯</Text>
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.cardTitle, { fontSize: 22, marginBottom: 0 }]}>CUSTOM TOPIC</Text>
-                <Text style={{ fontFamily: "Anton_400Regular", fontSize: 12, color: colors.black + "70" }}>
-                  CREATE YOUR OWN TRIVIA DUEL
-                </Text>
-              </View>
-              <Tag label="CUSTOM" color="purple" fontSize={10} style={{ marginBottom: 0 }} />
+            <View style={[styles.tileAccentCircle, { backgroundColor: colors.purple + "45" }]} />
+            <View style={[styles.tileAccentCircleBR, { backgroundColor: colors.purple + "22" }]} />
+            <Text style={[styles.tileEmoji, { fontSize: 44 }]}>🎯</Text>
+            <View style={styles.tileText}>
+              <Tag label="CUSTOM" color="purple" fontSize={9} style={{ marginBottom: 6 }} />
+              <Text style={styles.tileTitle} numberOfLines={2}>CUSTOM TOPIC</Text>
+              <Text style={styles.tileSubtitle}>CREATE YOUR OWN TRIVIA DUEL</Text>
             </View>
           </TouchableOpacity>
         </Animated.View>
+
+        </View>
       </View>
     </ScrollView>
   );
@@ -522,29 +498,6 @@ const styles = StyleSheet.create({
     textAlign: "center",
     textTransform: "uppercase",
   },
-  card: {
-    borderRadius: layout.borderRadius.xl,
-    padding: spacing.xl,
-    marginBottom: spacing.lg,
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.black,
-    shadowColor: colors.black,
-    shadowOffset: { width: 5, height: 5 },
-    shadowOpacity: 1,
-    shadowRadius: 0,
-    elevation: 4,
-  },
-  cardTitle: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 36,
-    color: colors.black,
-    marginBottom: spacing.xs,
-  },
-  cardSubtitle: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 16,
-    color: colors.black,
-  },
   gameGrid: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -595,16 +548,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingVertical: spacing.sm,
     paddingRight: spacing.xs,
-  },
-  tileEmojiBadge: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    borderWidth: 2.5,
-    borderColor: colors.black,
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: spacing.sm,
   },
   tileTitle: {
     fontFamily: "Anton_400Regular",

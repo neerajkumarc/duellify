@@ -23,7 +23,7 @@ export function IncomingChallengeModal({ visible, challengerName, gameType, onAc
             <Text style={{ color: colors.orange }}>
               {challengerName}
             </Text>{" "}
-            HAS CHALLENGED YOU TO A {gameType === "tug" ? "FAST-PACED MATH TUG OF WAR" : gameType === "quiz" ? "AI QUIZ" : gameType === "flags" ? "FLAG GUESSING" : gameType === "pong" ? "AIR HOCKEY (PONG)" : gameType === "ttt" ? "TIC-TAC-TOE" : "FAST-PACED MATH"} DUEL!
+            HAS CHALLENGED YOU TO A {gameType === "tug" ? "FAST-PACED MATH TUG OF WAR" : gameType === "quiz" ? "AI QUIZ" : gameType === "flags" ? "FLAG GUESSING" : gameType === "ttt" ? "TIC-TAC-TOE" : "FAST-PACED MATH"} DUEL!
           </Text>
           <View style={{ width: "100%", gap: spacing.sm, marginTop: spacing.md }}>
             <CTAButton label="⚔️ ACCEPT DUEL" color="green" onPress={onAccept} />

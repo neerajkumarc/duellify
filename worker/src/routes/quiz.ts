@@ -24,6 +24,19 @@ function stripMarkdownFences(text: string): string {
   return fenceMatch ? fenceMatch[1].trim() : trimmed;
 }
 
+// LLMs reliably place the correct answer first (especially when the prompt
+// example shows it there), so shuffle server-side: position becomes uniform
+// regardless of what the provider returns. `answer` is matched by value, so
+// reordering options doesn't affect correctness.
+function shuffleOptions(options: string[]): string[] {
+  const shuffled = [...options];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  return shuffled;
+}
+
 function validateQuizQuestions(raw: unknown): QuizQuestion[] | null {
   if (!Array.isArray(raw) || raw.length === 0) {
     return null;
@@ -72,7 +85,7 @@ function validateQuizQuestions(raw: unknown): QuizQuestion[] | null {
       return null;
     }
 
-    validated.push({ expression, options, answer });
+    validated.push({ expression, options: shuffleOptions(options), answer });
   }
 
   return validated;
@@ -82,12 +95,13 @@ function buildQuizPrompt(topic: string, count: number): string {
   return [
     `Generate ${count} engaging, accurate multiple-choice trivia/quiz questions about "${topic}".`,
     "Return ONLY valid JSON with this exact structure:",
-    '{ "questions": [{ "expression": "Question text?", "options": ["Option A", "Option B", "Option C", "Option D"], "answer": "Option A" }] }',
+    '{ "questions": [{ "expression": "Question text?", "options": ["Option A", "Option B", "Option C", "Option D"], "answer": "Option C" }] }',
     "Rules:",
     `- Produce exactly ${count} questions.`,
     "- Each question must have a concise, clear non-empty `expression`.",
     "- Each `options` array must contain exactly 4 distinct non-empty strings.",
     "- Each `answer` must be an exact string match for one of the 4 items in its `options` array.",
+    "- Vary the position of the correct answer across questions: roughly equally often first, second, third, and fourth. Never put the correct answer first for every question.",
   ].join("\n");
 }
 

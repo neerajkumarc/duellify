@@ -1,8 +1,8 @@
-export type GameType = "math" | "tug" | "quiz" | "flags" | "ttt" | "pong";
+export type GameType = "math" | "tug" | "quiz" | "flags" | "ttt";
 export type RoomPhase = "lobby" | "countdown" | "playing" | "finished";
 export type PresenceStatus = "idle" | "in-lobby" | "in-game";
 export type RematchState = "none" | "requested" | "declined";
-export type MatchEndReason = "timeout" | "tug_win" | "quiz_complete" | "forfeit" | "ttt_complete" | "pong_win";
+export type MatchEndReason = "timeout" | "tug_win" | "quiz_complete" | "forfeit" | "ttt_complete";
 
 export const MODE_DURATION_MS: Record<GameType, number> = {
   math: 60_000,
@@ -10,7 +10,6 @@ export const MODE_DURATION_MS: Record<GameType, number> = {
   quiz: 180_000,
   flags: 180_000,
   ttt: 180_000,
-  pong: 180_000,
 };
 
 export interface TttSnapshot {
@@ -30,6 +29,15 @@ export interface QuestionPayload {
   index: number;
   expression: string;
   options: Array<number | string>;
+  // Client-authoritative scoring: the correct answer ships with the question
+  // so the phone can mark right/wrong and advance instantly, with no server
+  // round-trip. (Deliberately cheat-able: friendly-game tradeoff, chosen
+  // over server latency.)
+  correctAnswer: number | string;
+  // The following question, pre-sent so answering can advance locally with
+  // zero wait. Stored modes (quiz/flags) chain the full remaining list;
+  // math/tug embed one level and the client generates the rest from `seed`.
+  nextQuestion?: QuestionPayload | null;
 }
 
 export interface DuelPlayerSnapshot {
@@ -86,6 +94,14 @@ export type DuelClientMessage =
       type: "answer";
       questionIndex: number;
       selectedOption: number | string;
+      // Client-claimed outcome (the phone decides correctness locally and
+      // relays its totals). The server stores + broadcasts these claimed
+      // values to the opponent without checking them.
+      correct: boolean;
+      score: number;
+      streak: number;
+      pullCount: number;
+      questionsAnswered: number;
     }
   | {
       type: "ttt_move";
@@ -94,20 +110,6 @@ export type DuelClientMessage =
   | {
       type: "ttt_next_round";
       round: number;
-    }
-  | {
-      type: "pong_move";
-      paddleX: number;
-    }
-  | {
-      type: "pong_ball";
-      ball: { x: number; y: number; vx: number; vy: number };
-      seq: number;
-    }
-  | {
-      type: "pong_goal";
-      scorerProfileId: string;
-      goalSeq: number;
     }
   | {
       type: "rematch_request";
@@ -130,6 +132,9 @@ export type DuelServerMessage =
       roomId: string;
       phase: RoomPhase;
       gameType: GameType;
+      // Lets math/tug clients generate future questions locally (endless
+      // deterministic stream) instead of running out of embedded lookahead.
+      seed: number;
       quizTopic: string;
       questionCount: number;
       rematchCount: number;
@@ -171,6 +176,7 @@ export type DuelServerMessage =
   | {
       type: "game_starting";
       gameType: GameType;
+      seed: number;
       quizTopic: string;
       questionCount: number;
       rematchCount: number;
@@ -184,39 +190,8 @@ export type DuelServerMessage =
       serverTime: number;
     }
   | {
-      type: "answer_result";
-      questionIndex: number;
-      correct: boolean;
-      correctAnswer: number | string;
-      scoreDelta: number;
-      score: number;
-      streak: number;
-      pullCount: number;
-      questionsAnswered: number;
-      serverTime: number;
-    }
-  | {
       type: "ttt_state";
       ttt: TttSnapshot;
-      serverTime: number;
-    }
-  | {
-      type: "pong_paddle";
-      profileId: string;
-      paddleX: number;
-      serverTime: number;
-    }
-  | {
-      type: "pong_ball";
-      ball: { x: number; y: number; vx: number; vy: number };
-      seq: number;
-      serverTime: number;
-    }
-  | {
-      type: "pong_score";
-      scores: Record<string, number>;
-      goalSeq: number;
-      scorerProfileId: string;
       serverTime: number;
     }
   | {

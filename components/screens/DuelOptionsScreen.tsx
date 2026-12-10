@@ -6,7 +6,7 @@ import { CTAButton } from "../ui/Button";
 
 interface DuelOptionsScreenProps {
   visible: boolean;
-  selectedGame: "math" | "tug" | "quiz" | "flags" | "ttt" | "pong";
+  selectedGame: "math" | "tug" | "quiz" | "flags" | "ttt";
   pendingCount: number;
   joinCode: string;
   setJoinCode: (code: string) => void;
@@ -49,16 +49,16 @@ export function DuelOptionsScreen({
 
         <Animated.View entering={FadeIn.springify()} style={{ marginBottom: spacing.md }}>
           <Text style={[styles.title, { color: colors.white, fontSize: 36, lineHeight: 36 }]}>
-            {selectedGame === "tug" ? "PLAY TUG" : selectedGame === "quiz" ? "PLAY AI" : selectedGame === "flags" ? "PLAY FLAGS" : selectedGame === "ttt" ? "PLAY TIC TAC" : selectedGame === "pong" ? "PLAY PONG" : "PLAY MATH"}
+            {selectedGame === "tug" ? "PLAY TUG" : selectedGame === "quiz" ? "PLAY AI" : selectedGame === "flags" ? "PLAY FLAGS" : selectedGame === "ttt" ? "PLAY TIC TAC" : "PLAY MATH"}
           </Text>
-          <Text style={[styles.title, { color: selectedGame === "tug" ? colors.orange : selectedGame === "quiz" ? colors.blue : selectedGame === "flags" ? colors.yellow : selectedGame === "ttt" ? colors.green : selectedGame === "pong" ? colors.orange : colors.purple, fontSize: 48, lineHeight: 48 }]}>
-            {selectedGame === "tug" ? "OF WAR 🪢" : selectedGame === "quiz" ? "TOPIC QUIZ 🧠" : selectedGame === "flags" ? "GUESSING 🌍" : selectedGame === "ttt" ? "TOE ❌⭕" : selectedGame === "pong" ? "AIR HOCKEY 🏓" : "DUEL ⚔️"}
+          <Text style={[styles.title, { color: selectedGame === "tug" ? colors.orange : selectedGame === "quiz" ? colors.blue : selectedGame === "flags" ? colors.yellow : selectedGame === "ttt" ? colors.green : colors.purple, fontSize: 48, lineHeight: 48 }]}>
+            {selectedGame === "tug" ? "OF WAR 🪢" : selectedGame === "quiz" ? "TOPIC QUIZ 🧠" : selectedGame === "flags" ? "GUESSING 🌍" : selectedGame === "ttt" ? "TOE ❌⭕" : "DUEL ⚔️"}
           </Text>
         </Animated.View>
 
         <Animated.View entering={FadeIn.springify()} style={{ gap: spacing.md }}>
           {/* Quick Match Card - Disabled for Custom Topic / Quiz / Flags */}
-          {selectedGame !== "quiz" && selectedGame !== "flags" && selectedGame !== "ttt" && selectedGame !== "pong" && (
+          {selectedGame !== "quiz" && selectedGame !== "flags" && selectedGame !== "ttt" && (
             <View style={[styles.card, { backgroundColor: colors.white, padding: spacing.md }]}>
               <Text style={styles.cardTag}>AUTOMATED</Text>
               <Text style={[styles.cardTitle, { fontSize: 28, marginBottom: spacing.xs }]}>⚡ QUICK MATCH</Text>

@@ -5,10 +5,15 @@ import { generateQuestion, roomIdToSeed } from "../../shared/math";
 import type { DuelServerMessage } from "../../shared/protocol";
 import { connectWs, createTestProfile, setupTestDb } from "./helpers";
 
-function assertNoAnswerLeak(payload: unknown): void {
-  const text = JSON.stringify(payload);
-  expect(text).not.toContain('"answer"');
-  expect(text).not.toContain('"correct_answer"');
+// Client-authoritative scoring: correctAnswer intentionally ships with the
+// question (phone decides correctness locally, server relays claimed totals).
+function claimFor(correct: boolean, prev: { score: number; streak: number }) {
+  const multiplier = prev.streak >= 5 ? 3 : prev.streak >= 3 ? 2 : 1;
+  return {
+    correct,
+    score: correct ? prev.score + 10 * multiplier : Math.max(0, prev.score - 3),
+    streak: correct ? prev.streak + 1 : 0,
+  };
 }
 
 describe("DuelRoom Durable Object", () => {
@@ -122,7 +127,7 @@ describe("DuelRoom Durable Object", () => {
     wsHost.close();
   });
 
-  it("enforces anti-cheat guards (questionIndex, ends_at + 250ms) and hides answers", async () => {
+  it("enforces timing guards (questionIndex, ends_at + 250ms) in client-authoritative mode", async () => {
     const roomId = "ANTI1234";
     const p1 = await createTestProfile("AntiHost");
     const p2 = await createTestProfile("AntiGuest");
@@ -132,7 +137,8 @@ describe("DuelRoom Durable Object", () => {
       p1.token
     );
     const s1 = await ws1.waitForType("room_state");
-    assertNoAnswerLeak(s1);
+    expect(s1.phase).toBe("lobby");
+    expect(s1.seed).toBeTypeOf("number");
 
     const ws2 = await connectWs<DuelServerMessage>(
       `/ws/room/${roomId}`,
@@ -151,40 +157,60 @@ describe("DuelRoom Durable Object", () => {
     const q2 = await ws2.waitForType("question");
     expect(q1.question.index).toBe(0);
     expect(q2.question.index).toBe(0);
-    assertNoAnswerLeak(q1);
-    assertNoAnswerLeak(q2);
+    const seed = roomIdToSeed(roomId);
+    expect(q1.question.correctAnswer).toBe(generateQuestion(0, seed).answer);
+    expect(q1.question.nextQuestion?.index).toBe(1);
 
     // Wrong questionIndex -> INVALID_QUESTION_INDEX
-    ws1.send({ type: "answer", questionIndex: 3, selectedOption: 0 });
+    ws1.send({
+      type: "answer",
+      questionIndex: 3,
+      selectedOption: 0,
+      correct: false,
+      score: 0,
+      streak: 0,
+      pullCount: 0,
+      questionsAnswered: 0,
+    });
     const badIdxErr = await ws1.waitForType("error");
     expect(badIdxErr.code).toBe("INVALID_QUESTION_INDEX");
 
-    // Valid answer for index 0
-    const seed = roomIdToSeed(roomId);
+    // Valid answer for index 0: server relays claimed totals, no answer_result
     const expected0 = generateQuestion(0, seed);
+    const state1 = { score: 0, streak: 0 };
+    const claim0 = claimFor(true, state1);
     ws1.send({
       type: "answer",
       questionIndex: 0,
       selectedOption: expected0.answer,
+      ...claim0,
+      pullCount: 0,
+      questionsAnswered: 1,
     });
-    const res0 = await ws1.waitForType("answer_result");
-    expect(res0.correct).toBe(true);
-    expect(res0.score).toBe(10);
-    const nextQ1 = await ws1.waitForType("question");
-    expect(nextQ1.question.index).toBe(1);
-    assertNoAnswerLeak(nextQ1);
+    const su0 = await ws1.waitForType("score_update");
+    const me0 = su0.players.find((p) => p.profileId === p1.profile.id);
+    expect(me0?.score).toBe(10);
+    expect(q1.question.nextQuestion?.correctAnswer).toBe(
+      generateQuestion(1, seed).answer
+    );
 
     // Submit immediately -> accepted (no anti-cheat rate-limit delay)
+    state1.score = claim0.score;
+    state1.streak = claim0.streak;
     const expected1 = generateQuestion(1, seed);
+    const claim1 = claimFor(true, state1);
     ws1.send({
       type: "answer",
       questionIndex: 1,
       selectedOption: expected1.answer,
+      ...claim1,
+      pullCount: 0,
+      questionsAnswered: 2,
     });
-    const res1 = await ws1.waitForType("answer_result");
-    expect(res1.correct).toBe(true);
-    const nextQ2 = await ws1.waitForType("question");
-    expect(nextQ2.question.index).toBe(2);
+    const su1 = await ws1.waitForType("score_update");
+    expect(su1.players.find((p) => p.profileId === p1.profile.id)?.score).toBe(
+      claim1.score
+    );
 
     // Push ends_at into the past beyond +250ms grace -> TIME_EXPIRED
     await runInDurableObject(stub, async (_instance, state) => {
@@ -197,6 +223,11 @@ describe("DuelRoom Durable Object", () => {
       type: "answer",
       questionIndex: 2,
       selectedOption: generateQuestion(2, seed).answer,
+      correct: true,
+      score: 30,
+      streak: 3,
+      pullCount: 0,
+      questionsAnswered: 3,
     });
     const expiredErr = await ws1.waitForType("error");
     expect(expiredErr.code).toBe("TIME_EXPIRED");
@@ -236,19 +267,22 @@ describe("DuelRoom Durable Object", () => {
     await ws2.waitForType("question");
 
     const seed = roomIdToSeed(roomId);
+    const tugState = { score: 0, streak: 0 };
     for (let i = 0; i < 5; i++) {
       const q = generateQuestion(i, seed);
+      const claim = claimFor(true, tugState);
+      tugState.score = claim.score;
+      tugState.streak = claim.streak;
       ws1.send({
         type: "answer",
         questionIndex: i,
         selectedOption: q.answer,
+        ...claim,
+        pullCount: i + 1,
+        questionsAnswered: i + 1,
       });
-      await ws1.waitForType("answer_result");
       const su = await ws1.waitForType("score_update");
       expect(su.netRopePosition).toBe(i + 1);
-      if (i < 4) {
-        await ws1.waitForType("question");
-      }
     }
 
     const end1 = await ws1.waitForType("match_end");
@@ -263,7 +297,7 @@ describe("DuelRoom Durable Object", () => {
     ws2.close();
   });
 
-  it("runs Quiz mode with mocked DeepSeek, hides answers, and ends on quiz_complete", async () => {
+  it("runs Quiz mode with mocked DeepSeek, ends on quiz_complete", async () => {
     const roomId = "QUIZROOM";
     const p1 = await createTestProfile("QuizHost");
     const p2 = await createTestProfile("QuizGuest");
@@ -325,35 +359,55 @@ describe("DuelRoom Durable Object", () => {
 
     const firstQ1 = await ws1.waitForType("question");
     const firstQ2 = await ws2.waitForType("question");
-    assertNoAnswerLeak(firstQ1);
-    assertNoAnswerLeak(firstQ2);
+    expect(firstQ1.question.correctAnswer).toBe(quizQuestions[0].answer);
+    expect(firstQ1.question.nextQuestion?.correctAnswer).toBe(
+      quizQuestions[1].answer
+    );
+    // Stored modes chain the full remaining list (client never runs out).
+    let chainLen = 0;
+    for (
+      let q: typeof firstQ1.question | null | undefined = firstQ1.question;
+      q;
+      q = q.nextQuestion
+    ) {
+      chainLen++;
+    }
+    expect(chainLen).toBe(15);
 
-    // Verify room_state mid-quiz never leaks answers
+    // Verify room_state mid-quiz carries the current question
     ws2.send({ type: "join" });
     const midState = await ws2.waitForType("room_state");
-    assertNoAnswerLeak(midState);
+    expect(midState.currentQuestion?.index).toBe(0);
 
+    const quizState1 = { score: 0, streak: 0 };
+    const quizState2 = { score: 0, streak: 0 };
     for (let i = 0; i < 15; i++) {
+      const claim1 = claimFor(true, quizState1);
+      quizState1.score = claim1.score;
+      quizState1.streak = claim1.streak;
       ws1.send({
         type: "answer",
         questionIndex: i,
         selectedOption: quizQuestions[i].answer,
+        ...claim1,
+        pullCount: 0,
+        questionsAnswered: i + 1,
       });
-      await ws1.waitForType("answer_result");
-      if (i < 14) {
-        const nextQ = await ws1.waitForType("question");
-        assertNoAnswerLeak(nextQ);
-      }
+      await ws1.waitForType("score_update");
 
+      const correct2 = i !== 0;
+      const claim2 = claimFor(correct2, quizState2);
+      quizState2.score = claim2.score;
+      quizState2.streak = claim2.streak;
       ws2.send({
         type: "answer",
         questionIndex: i,
         selectedOption: i === 0 ? quizQuestions[i].options[1] : quizQuestions[i].answer,
+        ...claim2,
+        pullCount: 0,
+        questionsAnswered: i + 1,
       });
-      await ws2.waitForType("answer_result");
-      if (i < 14) {
-        await ws2.waitForType("question");
-      }
+      await ws2.waitForType("score_update");
     }
 
     const end1 = await ws1.waitForType("match_end");
@@ -366,7 +420,7 @@ describe("DuelRoom Durable Object", () => {
     ws2.close();
   });
 
-  it("runs Flags mode with local generation, hides answers, and ends on quiz_complete", async () => {
+  it("runs Flags mode with local generation and ends on quiz_complete", async () => {
     const roomId = "FLAGS123";
     const p1 = await createTestProfile("FlagsHost");
     const p2 = await createTestProfile("FlagsGuest");
@@ -415,8 +469,7 @@ describe("DuelRoom Durable Object", () => {
 
     const firstQ1 = await ws1.waitForType("question");
     const firstQ2 = await ws2.waitForType("question");
-    assertNoAnswerLeak(firstQ1);
-    assertNoAnswerLeak(firstQ2);
+    expect(firstQ1.question.correctAnswer).toBe(flagQuestions[0].answer);
     expect(firstQ1.question.expression).toBe(flagQuestions[0].expression);
     expect(firstQ2.question.expression).toBe(flagQuestions[0].expression);
     // Flag emoji: a regional-indicator pair, or a subdivision black flag.
@@ -429,43 +482,48 @@ describe("DuelRoom Durable Object", () => {
       [...flagQuestions[0].options].sort()
     );
 
-    // Verify room_state mid-match never leaks answers
+    // Verify room_state mid-match carries the current question
     ws2.send({ type: "join" });
     const midState = await ws2.waitForType("room_state");
-    assertNoAnswerLeak(midState);
+    expect(midState.currentQuestion?.index).toBe(0);
 
+    const flagState1 = { score: 0, streak: 0 };
+    const flagState2 = { score: 0, streak: 0 };
     for (let i = 0; i < 15; i++) {
+      const claim1 = claimFor(true, flagState1);
+      flagState1.score = claim1.score;
+      flagState1.streak = claim1.streak;
       ws1.send({
         type: "answer",
         questionIndex: i,
         selectedOption: flagQuestions[i].answer,
+        ...claim1,
+        pullCount: 0,
+        questionsAnswered: i + 1,
       });
-      const res1 = await ws1.waitForType("answer_result");
-      expect(res1.correct).toBe(true);
+      const su1 = await ws1.waitForType("score_update");
       if (i === 0) {
-        expect(res1.score).toBe(10);
-      }
-      if (i < 14) {
-        const nextQ = await ws1.waitForType("question");
-        assertNoAnswerLeak(nextQ);
-        expect(nextQ.question.options).toHaveLength(4);
+        expect(
+          su1.players.find((p) => p.profileId === p1.profile.id)?.score
+        ).toBe(10);
       }
 
       const wrongOption =
         flagQuestions[i].options.find((o) => o !== flagQuestions[i].answer) ??
         flagQuestions[i].options[1];
+      const correct2 = i !== 0;
+      const claim2 = claimFor(correct2, flagState2);
+      flagState2.score = claim2.score;
+      flagState2.streak = claim2.streak;
       ws2.send({
         type: "answer",
         questionIndex: i,
         selectedOption: i === 0 ? wrongOption : flagQuestions[i].answer,
+        ...claim2,
+        pullCount: 0,
+        questionsAnswered: i + 1,
       });
-      const res2 = await ws2.waitForType("answer_result");
-      if (i === 0) {
-        expect(res2.correct).toBe(false);
-      }
-      if (i < 14) {
-        await ws2.waitForType("question");
-      }
+      await ws2.waitForType("score_update");
     }
 
     const end1 = await ws1.waitForType("match_end");
@@ -505,11 +563,20 @@ describe("DuelRoom Durable Object", () => {
     await ws1.waitForType("question");
     await ws2.waitForType("question");
 
-    // Player 1 scores 10 points on question 0
+    // Player 1 scores 10 points on question 0 (claimed client-side)
     const seed = roomIdToSeed(roomId);
     const q0 = generateQuestion(0, seed);
-    ws1.send({ type: "answer", questionIndex: 0, selectedOption: q0.answer });
-    await ws1.waitForType("answer_result");
+    ws1.send({
+      type: "answer",
+      questionIndex: 0,
+      selectedOption: q0.answer,
+      correct: true,
+      score: 10,
+      streak: 1,
+      pullCount: 0,
+      questionsAnswered: 1,
+    });
+    await ws1.waitForType("score_update");
 
     // Player 2 drops mid-match and reconnects before abandonment alarm
     ws2.close();
@@ -526,7 +593,9 @@ describe("DuelRoom Durable Object", () => {
     expect(restored.phase).toBe("playing");
     expect(restored.endsAt).toBeTypeOf("number");
     expect(restored.currentQuestion?.index).toBe(0);
-    assertNoAnswerLeak(restored);
+    expect(restored.currentQuestion?.correctAnswer).toBe(
+      generateQuestion(0, seed).answer
+    );
     const hostSnap = restored.players.find(
       (p) => p.profileId === p1.profile.id
     );

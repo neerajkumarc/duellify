@@ -43,7 +43,7 @@ function isPresenceStatus(value: unknown): value is PresenceStatus {
 }
 
 function isGameType(value: unknown): value is GameType {
-  return value === "math" || value === "tug" || value === "quiz" || value === "flags" || value === "ttt" || value === "pong";
+  return value === "math" || value === "tug" || value === "quiz" || value === "flags" || value === "ttt";
 }
 
 export class PresenceHubDO extends DurableObject<Env> {

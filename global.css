@@ -14,6 +14,14 @@ body > div,
   color: #FFFFFF !important;
 }
 
+/* Instant taps on mobile browsers: kills the double-tap-zoom delay and the
+   grey tap flash, so touch-down is when the tap registers. Pan/pinch zoom
+   and scrolling still work (manipulation = pan + pinch, no double-tap). */
+* {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
 /* Ensure full viewport height stretch */
 html, body, #root {
   height: 100% !important;

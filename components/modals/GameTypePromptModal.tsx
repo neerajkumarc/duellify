@@ -5,7 +5,7 @@ import { CTAButton } from "../ui/Button";
 interface GameTypePromptModalProps {
   visible: boolean;
   targetUser: { name: string } | null;
-  onSelectGame: (gameType: "math" | "tug" | "quiz" | "flags" | "ttt" | "pong") => void;
+  onSelectGame: (gameType: "math" | "tug" | "quiz" | "flags" | "ttt") => void;
   onClose: () => void;
 }
 
@@ -15,7 +15,9 @@ const GAMES = [
   { gameType: "quiz", color: colors.blue, tagColor: colors.black, tag: "AI POWERED", emoji: "🧠", title: "AI QUIZ", desc: "Any topic, AI-generated questions" },
   { gameType: "flags", color: colors.yellow, tagColor: colors.black, tag: "GEOGRAPHY", emoji: "🌍", title: "FLAG GUESSING", desc: "Guess the country from its flag" },
   { gameType: "ttt", color: colors.purple, tagColor: colors.white, tag: "STRATEGY", emoji: "❌⭕", title: "TIC TAC TOE", desc: "Three in a row wins the round" },
-  { gameType: "pong", color: colors.orange, tagColor: colors.white, tag: "REFLEX", emoji: "🏓", title: "PONG DUEL", desc: "Air hockey — first to 7 wins" },
+  // Custom Topic is the quiz flow with a host-entered topic (set in the
+  // lobby), same as the home-screen tile — so it sends gameType "quiz".
+  { gameType: "quiz", color: colors.purple, tagColor: colors.black, tag: "CUSTOM", emoji: "🎯", title: "CUSTOM TOPIC", desc: "Create your own trivia duel" },
 ] as const;
 
 export function GameTypePromptModal({ visible, targetUser, onSelectGame, onClose }: GameTypePromptModalProps) {
@@ -52,7 +54,7 @@ export function GameTypePromptModal({ visible, targetUser, onSelectGame, onClose
             <View style={styles.gameGrid}>
               {GAMES.map((g) => (
                 <TouchableOpacity
-                  key={g.gameType}
+                  key={g.gameType + g.title}
                   onPress={() => onSelectGame(g.gameType)}
                   activeOpacity={0.85}
                   style={[styles.gameSelectCard, { shadowColor: g.color }]}

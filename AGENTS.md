@@ -13,7 +13,7 @@ read the named file instead of scanning the whole repo.
   Workers Static Assets from the same Worker.
 - Shared pure logic (client + worker imports): `shared/protocol.ts` (WS message
   types — single source of truth), `shared/math.ts`, `shared/flags.ts`,
-  `shared/pong.ts`, `shared/tictactoe.ts`.
+  `shared/tictactoe.ts`.
 - Client data layer: `lib/api.ts` (REST, bearer token in AsyncStorage),
   `lib/realtime.ts` (WebSocket clients + reconnect), `lib/username.ts`.
 
@@ -23,7 +23,7 @@ read the named file instead of scanning the whole repo.
 |---|---|
 | Routes: home, lobby, duel | `app/index.tsx`, `app/lobby/[roomId].tsx`, `app/duel/[roomId].tsx` |
 | Screens / modals | `components/screens/*`, `components/modals/*` |
-| UI primitives / game pieces | `components/ui/*` (Button, Avatar, BackButton, Tag), `components/game/PongCourt.tsx` |
+| UI primitives | `components/ui/*` (Button, Avatar, BackButton, Tag) |
 | Design tokens (single theming source) | `constants/theme.ts` — palette, semantic colors, spacing, fonts, shadows, `overlay()`, `avatarColorHex()`, bundled `theme` export. Never hard-code hex/rgba in components; re-skin by editing this file. |
 | Worker router, CORS, asset/SW cache headers | `worker/src/index.ts` |
 | REST: profiles, friends, leaderboard, rooms, quiz | `worker/src/routes/*.ts` |

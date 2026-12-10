@@ -572,19 +572,33 @@ export class DuelRoomClient {
     );
   }
 
-  submitAnswer(questionIndex: number, selectedOption: number | string): void {
+  submitAnswer(
+    questionIndex: number,
+    selectedOption: number | string,
+    claim: {
+      correct: boolean;
+      score: number;
+      streak: number;
+      pullCount: number;
+      questionsAnswered: number;
+    },
+  ): void {
+    // The phone already marked correctness locally; this relays the claimed
+    // totals to the server/opponent. Queued while (re)connecting instead of
+    // silently dropped, so a tap during a socket hiccup still lands.
     this.send(
       {
         type: "answer",
         questionIndex,
         selectedOption,
+        ...claim,
       },
-      false,
+      true,
     );
   }
 
   tttMove(cellIndex: number): void {
-    this.send({ type: "ttt_move", cellIndex }, false);
+    this.send({ type: "ttt_move", cellIndex }, true);
   }
 
   tttNextRound(round: number): void {
@@ -607,25 +621,6 @@ export class DuelRoomClient {
 
   leaveGame(): void {
     this.send({ type: "leave_game" }, true);
-  }
-
-  // Pong: latest paddle position wins — never queued, dropped while offline.
-  pongMove(paddleX: number): void {
-    this.send({ type: "pong_move", paddleX }, false);
-  }
-
-  // Pong: host-only ball relay (~30Hz from the host sim loop) — never queued.
-  pongBall(
-    ball: { x: number; y: number; vx: number; vy: number },
-    seq: number,
-  ): void {
-    this.send({ type: "pong_ball", ball, seq }, false);
-  }
-
-  // Pong: host-only goal report. Queued while connecting like other control
-  // messages so a goal scored during a reconnect is not lost.
-  pongGoal(scorerProfileId: string, goalSeq: number): void {
-    this.send({ type: "pong_goal", scorerProfileId, goalSeq }, true);
   }
 
   subscribe(listener: (msg: DuelServerMessage) => void): () => void {

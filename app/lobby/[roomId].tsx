@@ -37,7 +37,7 @@ import { CTAButton } from "../../components/ui/Button";
 import { BackButton } from "../../components/ui/BackButton";
 
 function parseGameType(raw?: string): GameType {
-    if (raw === "tug" || raw === "quiz" || raw === "math" || raw === "flags" || raw === "ttt" || raw === "pong") {
+    if (raw === "tug" || raw === "quiz" || raw === "math" || raw === "flags" || raw === "ttt") {
         return raw;
     }
     return "math";
@@ -403,7 +403,6 @@ export default function LobbyScreen() {
             quiz: "AI Quiz",
             flags: "Flag Guessing",
             ttt: "Tic-Tac-Toe",
-            pong: "Pong",
         };
         try {
             await Share.share({
@@ -532,9 +531,7 @@ export default function LobbyScreen() {
                                 ? "FLAG GUESSING LOBBY"
                                 : activeGameType === "ttt"
                                   ? "TIC TAC TOE LOBBY"
-                                  : activeGameType === "pong"
-                                    ? "PONG DUEL LOBBY"
-                                    : "MATH DUEL LOBBY"}
+                                  : "MATH DUEL LOBBY"}
                     </Text>
                 </Animated.View>
             </View>

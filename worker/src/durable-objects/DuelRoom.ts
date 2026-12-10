@@ -16,12 +16,6 @@ import {
 } from "../../../shared/protocol";
 import { generateFlagQuestions } from "../../../shared/flags";
 import {
-  COURT_H as PONG_COURT_H,
-  COURT_W as PONG_COURT_W,
-  WIN_SCORE as PONG_WIN_SCORE,
-  clampPaddleX as clampPongPaddleX,
-} from "../../../shared/pong";
-import {
   applyMove as applyTttMove,
   createBoard as createTttBoard,
   getRoundWinner as getTttRoundWinner,
@@ -126,7 +120,7 @@ interface SocketAttachment {
 }
 
 function isValidGameType(value: unknown): value is GameType {
-  return value === "math" || value === "tug" || value === "quiz" || value === "flags" || value === "ttt" || value === "pong";
+  return value === "math" || value === "tug" || value === "quiz" || value === "flags" || value === "ttt";
 }
 
 function clampTttRounds(value: unknown, fallback: number): number {
@@ -325,11 +319,6 @@ export class DuelRoom extends DurableObject<Env> {
         round_draw INTEGER NOT NULL DEFAULT 0
       );
 
-      CREATE TABLE IF NOT EXISTS pong_state (
-        id INTEGER PRIMARY KEY CHECK (id = 1),
-        goal_seq INTEGER NOT NULL DEFAULT 0
-      );
-      INSERT OR IGNORE INTO pong_state (id, goal_seq) VALUES (1, 0);
     `);
     this.schemaReady = true;
   }
@@ -581,17 +570,33 @@ export class DuelRoom extends DurableObject<Env> {
   private buildQuestionPayload(
     meta: RoomMetaRow,
     index: number,
+    includeNext = true,
   ): QuestionPayload | null {
-    if (meta.game_type === "ttt" || meta.game_type === "pong") {
+    if (meta.game_type === "ttt") {
       return null;
     }
+    if (isStoredQuestionMode(meta.game_type) && index >= meta.question_count) {
+      return null;
+    }
+    // Lookahead rides along so the client can advance locally the instant
+    // it answers, with no server round-trip. Stored modes are finite, so
+    // chain the full remaining list; math/tug are endless (deterministic
+    // from meta.seed), so embed one level and the client generates the
+    // rest locally from the seed sent in room_state/game_starting.
+    const nextQuestion = includeNext
+      ? this.buildQuestionPayload(
+          meta,
+          index + 1,
+          isStoredQuestionMode(meta.game_type),
+        )
+      : null;
     if (isStoredQuestionMode(meta.game_type)) {
       if (index >= meta.question_count) {
         return null;
       }
       const rows = this.ctx.storage.sql
-        .exec<Pick<QuizQuestionRow, "idx" | "expression" | "options_json">>(
-          "SELECT idx, expression, options_json FROM questions WHERE idx = ?1",
+        .exec<QuizQuestionRow>(
+          "SELECT idx, expression, options_json, correct_answer FROM questions WHERE idx = ?1",
           index,
         )
         .toArray();
@@ -604,6 +609,8 @@ export class DuelRoom extends DurableObject<Env> {
         index: row.idx,
         expression: row.expression,
         options,
+        correctAnswer: row.correct_answer,
+        nextQuestion,
       };
     }
 
@@ -612,6 +619,8 @@ export class DuelRoom extends DurableObject<Env> {
       index,
       expression: q.expression,
       options: q.options,
+      correctAnswer: q.answer,
+      nextQuestion,
     };
   }
 
@@ -651,6 +660,7 @@ export class DuelRoom extends DurableObject<Env> {
       roomId: meta.room_id,
       phase: meta.phase as RoomPhase,
       gameType: meta.game_type as GameType,
+      seed: meta.seed,
       quizTopic: meta.quiz_topic,
       questionCount: meta.question_count,
       rematchCount: meta.rematch_count,
@@ -1104,15 +1114,6 @@ export class DuelRoom extends DurableObject<Env> {
         case "ttt_next_round":
           await this.handleTttNextRound(ws, meta, player, parsed, now);
           break;
-        case "pong_move":
-          this.handlePongMove(ws, meta, player, parsed, now);
-          break;
-        case "pong_ball":
-          this.handlePongBall(ws, meta, player, parsed, now);
-          break;
-        case "pong_goal":
-          await this.handlePongGoal(ws, meta, player, parsed, now);
-          break;
         case "rematch_decline":
           this.handleRematchDecline(ws, meta, player, now);
           break;
@@ -1438,15 +1439,6 @@ export class DuelRoom extends DurableObject<Env> {
            rematch_state = 'none'`,
     );
 
-    // Pong: every (re)start begins at goalSeq 0; players.score (zeroed above)
-    // doubles as the goal tally, so timeout finish picks the leader generically.
-    this.ctx.storage.sql.exec(
-      "INSERT OR IGNORE INTO pong_state (id, goal_seq) VALUES (1, 0)",
-    );
-    this.ctx.storage.sql.exec(
-      "UPDATE pong_state SET goal_seq = 0 WHERE id = 1",
-    );
-
     if (gameType === "ttt") {
       this.resetTttState();
     }
@@ -1478,6 +1470,7 @@ export class DuelRoom extends DurableObject<Env> {
     this.broadcast({
       type: "game_starting",
       gameType,
+      seed,
       quizTopic: meta.quiz_topic,
       questionCount: meta.question_count,
       rematchCount,
@@ -1545,62 +1538,21 @@ export class DuelRoom extends DurableObject<Env> {
       return;
     }
 
-    let correctAnswer: number | string;
-    let isCorrect: boolean;
-
-    if (isStoredQuestionMode(meta.game_type)) {
-      const rows = this.ctx.storage.sql
-        .exec<Pick<QuizQuestionRow, "correct_answer">>(
-          "SELECT correct_answer FROM questions WHERE idx = ?1",
-          msg.questionIndex,
-        )
-        .toArray();
-      const row = rows[0];
-      if (!row) {
-        this.sendError(
-          ws,
-          "QUESTION_NOT_FOUND",
-          "Question not found",
-          now,
-        );
-        return;
-      }
-      correctAnswer = row.correct_answer;
-      isCorrect =
-        typeof msg.selectedOption === "string" &&
-        msg.selectedOption === correctAnswer;
-    } else {
-      const q = generateQuestion(msg.questionIndex, meta.seed);
-      correctAnswer = q.answer;
-      isCorrect =
-        typeof msg.selectedOption === "number" &&
-        msg.selectedOption === q.answer;
-    }
-
-    let newScore: number;
-    let newStreak: number;
-    let newPullCount: number;
-    let scoreDelta: number;
-
-    if (isCorrect) {
-      const multiplier =
-        player.streak >= 5 ? 3 : player.streak >= 3 ? 2 : 1;
-      scoreDelta = 10 * multiplier;
-      newScore = player.score + scoreDelta;
-      newStreak = player.streak + 1;
-      newPullCount =
-        meta.game_type === "tug" ? player.pull_count + 1 : player.pull_count;
-    } else {
-      newScore = Math.max(0, player.score - 3);
-      scoreDelta = newScore - player.score;
-      newStreak = 0;
-      newPullCount =
-        meta.game_type === "tug"
-          ? Math.max(-15, player.pull_count - 1)
-          : player.pull_count;
-    }
-
-    const newQuestionsAnswered = player.questions_answered + 1;
+    // Client-authoritative scoring: the phone has already marked this
+    // answer right/wrong locally (correctAnswer ships with the question)
+    // and relays its claimed totals. The server stores + broadcasts them
+    // to the opponent without checking correctness — deliberate tradeoff:
+    // zero server round-trip on the answering phone, at the cost of
+    // cheat-able scores in a friendly game.
+    const claimNum = (v: unknown, fallback: number): number =>
+      typeof v === "number" && Number.isFinite(v) ? Math.trunc(v) : fallback;
+    const newScore = Math.max(0, claimNum(msg.score, player.score));
+    const newStreak = Math.max(0, claimNum(msg.streak, 0));
+    const newPullCount = claimNum(msg.pullCount, player.pull_count);
+    const newQuestionsAnswered = Math.max(
+      player.questions_answered,
+      claimNum(msg.questionsAnswered, player.questions_answered + 1),
+    );
     const newQuestionIndex = player.question_index + 1;
 
     this.ctx.storage.sql.exec(
@@ -1625,19 +1577,6 @@ export class DuelRoom extends DurableObject<Env> {
       "UPDATE room_meta SET last_activity_at = ?1 WHERE id = 1",
       now,
     );
-
-    this.send(ws, {
-      type: "answer_result",
-      questionIndex: msg.questionIndex,
-      correct: isCorrect,
-      correctAnswer,
-      scoreDelta,
-      score: newScore,
-      streak: newStreak,
-      pullCount: newPullCount,
-      questionsAnswered: newQuestionsAnswered,
-      serverTime: now,
-    });
 
     const updatedPlayers = this.getPlayers();
     const netRopePosition = this.computeNetRopePosition(updatedPlayers);
@@ -1688,165 +1627,6 @@ export class DuelRoom extends DurableObject<Env> {
       }
     }
 
-    const updatedMeta = this.getRoomMeta()!;
-    const nextQuestion = this.buildQuestionPayload(
-      updatedMeta,
-      newQuestionIndex,
-    );
-    if (nextQuestion) {
-      this.send(ws, {
-        type: "question",
-        question: nextQuestion,
-        serverTime: now,
-      });
-    }
-  }
-
-  // --- Pong (host-authoritative air hockey) ---
-  // The host client simulates the ball and relays pong_ball at ~30Hz; the
-  // server only forwards, enforces goalSeq ordering, mirrors goals into
-  // players.score, and finishes the match at PONG_WIN_SCORE (or timeout).
-
-  private getPongGoalSeq(): number {
-    const rows = this.ctx.storage.sql
-      .exec<{ goal_seq: number }>("SELECT goal_seq FROM pong_state WHERE id = 1")
-      .toArray();
-    return rows[0]?.goal_seq ?? 0;
-  }
-
-  private pongScoresMap(players: PlayerRow[]): Record<string, number> {
-    const scores: Record<string, number> = {};
-    for (const p of players) {
-      scores[p.profile_id] = p.score;
-    }
-    return scores;
-  }
-
-  private handlePongMove(
-    ws: WebSocket,
-    meta: RoomMetaRow,
-    player: PlayerRow,
-    msg: Extract<DuelClientMessage, { type: "pong_move" }>,
-    now: number,
-  ): void {
-    if (meta.game_type !== "pong") return;
-    if (meta.phase !== "playing" && meta.phase !== "countdown") return;
-    if (typeof msg.paddleX !== "number" || !Number.isFinite(msg.paddleX)) return;
-    this.broadcast(
-      {
-        type: "pong_paddle",
-        profileId: player.profile_id,
-        paddleX: clampPongPaddleX(msg.paddleX),
-        serverTime: now,
-      },
-      ws,
-    );
-  }
-
-  private handlePongBall(
-    ws: WebSocket,
-    meta: RoomMetaRow,
-    player: PlayerRow,
-    msg: Extract<DuelClientMessage, { type: "pong_ball" }>,
-    now: number,
-  ): void {
-    // Host-authoritative: guest ball messages are silently ignored.
-    if (player.is_host !== 1) return;
-    if (meta.game_type !== "pong" || meta.phase !== "playing") return;
-    const b = msg.ball;
-    if (!b || typeof b !== "object") return;
-    const coords = [b.x, b.y, b.vx, b.vy];
-    if (!coords.every((v) => typeof v === "number" && Number.isFinite(v))) return;
-    if (typeof msg.seq !== "number" || !Number.isFinite(msg.seq)) return;
-    const clamp = (v: number, lo: number, hi: number) =>
-      Math.min(hi, Math.max(lo, v));
-    this.broadcast(
-      {
-        type: "pong_ball",
-        ball: {
-          x: clamp(b.x, -50, PONG_COURT_W + 50),
-          y: clamp(b.y, -50, PONG_COURT_H + 50),
-          vx: clamp(b.vx, -2000, 2000),
-          vy: clamp(b.vy, -2000, 2000),
-        },
-        seq: Math.trunc(msg.seq),
-        serverTime: now,
-      },
-      ws,
-    );
-  }
-
-  private async handlePongGoal(
-    ws: WebSocket,
-    meta: RoomMetaRow,
-    player: PlayerRow,
-    msg: Extract<DuelClientMessage, { type: "pong_goal" }>,
-    now: number,
-  ): Promise<void> {
-    // Host-authoritative: only the host may report goals.
-    if (player.is_host !== 1) return;
-    if (meta.game_type !== "pong" || meta.phase !== "playing") return;
-    if (typeof msg.scorerProfileId !== "string") return;
-    if (typeof msg.goalSeq !== "number" || !Number.isInteger(msg.goalSeq)) return;
-
-    const players = this.getPlayers();
-    const scorer = players.find((p) => p.profile_id === msg.scorerProfileId);
-    if (!scorer) return;
-
-    const currentSeq = this.getPongGoalSeq();
-    if (msg.goalSeq !== currentSeq + 1) {
-      // Stale/duplicate/out-of-order: resync the host instead of erroring, so
-      // a dropped goal never freezes the court.
-      this.send(ws, {
-        type: "pong_score",
-        scores: this.pongScoresMap(players),
-        goalSeq: currentSeq,
-        scorerProfileId: msg.scorerProfileId,
-        serverTime: now,
-      });
-      return;
-    }
-
-    this.ctx.storage.sql.exec(
-      "UPDATE pong_state SET goal_seq = ?1 WHERE id = 1",
-      msg.goalSeq,
-    );
-    this.ctx.storage.sql.exec(
-      "UPDATE players SET score = score + 1 WHERE profile_id = ?1",
-      scorer.profile_id,
-    );
-
-    const updatedPlayers = this.getPlayers();
-    this.broadcast({
-      type: "pong_score",
-      scores: this.pongScoresMap(updatedPlayers),
-      goalSeq: msg.goalSeq,
-      scorerProfileId: scorer.profile_id,
-      serverTime: now,
-    });
-    this.broadcast({
-      type: "score_update",
-      players: updatedPlayers.map((p) => ({
-        profileId: p.profile_id,
-        score: p.score,
-        streak: p.streak,
-        pullCount: p.pull_count,
-        questionsAnswered: p.questions_answered,
-      })),
-      netRopePosition: this.computeNetRopePosition(updatedPlayers),
-      serverTime: now,
-    });
-
-    const scorerNow = updatedPlayers.find(
-      (p) => p.profile_id === scorer.profile_id,
-    );
-    if (scorerNow && scorerNow.score >= PONG_WIN_SCORE) {
-      await this.finishMatch({
-        reason: "pong_win",
-        now,
-        forcedWinnerId: scorer.profile_id,
-      });
-    }
   }
 
   private async handleTttMove(

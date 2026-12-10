@@ -112,7 +112,11 @@ describe("POST /api/v1/quiz/generate", () => {
       questions: typeof mockQuestions;
     };
     expect(body.ok).toBe(true);
-    expect(body.questions).toEqual(mockQuestions);
+    // Options are shuffled server-side; compare unordered option sets.
+    const sorted = (qs: typeof mockQuestions) =>
+      qs.map((q) => ({ ...q, options: [...q.options].sort() }));
+    expect(sorted(body.questions)).toEqual(sorted(mockQuestions));
+    for (const q of body.questions) expect(q.options).toContain(q.answer);
   });
 
   it("rejects malformed DeepSeek responses whose answer is not in options", async () => {
@@ -207,7 +211,10 @@ describe("POST /api/v1/quiz/generate", () => {
 
     expect(result.ok).toBe(true);
     if (result.ok) {
-      expect(result.questions).toEqual(mockQuestions);
+      const sorted = (qs: typeof mockQuestions) =>
+        qs.map((q) => ({ ...q, options: [...q.options].sort() }));
+      expect(sorted(result.questions)).toEqual(sorted(mockQuestions));
+      for (const q of result.questions) expect(q.options).toContain(q.answer);
     }
   });
 

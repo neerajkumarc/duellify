@@ -1,18 +1,36 @@
-import { TouchableOpacity, Text, StyleSheet, View } from 'react-native';
+import { useEffect, useRef } from 'react';
+import { TouchableOpacity, Text, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { colors, fonts, layout, shadows, spacing } from '../../constants/theme';
-import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
+import Animated, { useAnimatedStyle, useSharedValue, withSpring, withTiming } from 'react-native-reanimated';
 
 const AnimatedTouchableOpacity = Animated.createAnimatedComponent(TouchableOpacity);
 
 interface AnswerButtonProps {
   label: string;
-  state?: 'default' | 'correct' | 'wrong' | 'disabled';
+  state?: 'default' | 'selected' | 'correct' | 'wrong' | 'disabled';
   onPress: () => void;
   disabled?: boolean;
 }
 
 export function AnswerButton({ label, state = 'default', onPress, disabled }: AnswerButtonProps) {
   const scale = useSharedValue(1);
+  const { width } = useWindowDimensions();
+  // Fire exactly once per enabled cycle. The tap fires on touch-down
+  // (onPressIn) instead of waiting for release (onPress), so the answer is
+  // broadcast the instant the finger lands; onPress is kept only as a
+  // keyboard/AT fallback and is deduped by this ref.
+  const firedRef = useRef(false);
+  const isDisabled = !!disabled || state === 'disabled';
+
+  useEffect(() => {
+    if (!isDisabled) firedRef.current = false;
+  }, [isDisabled, label]);
+
+  const fire = () => {
+    if (isDisabled || firedRef.current) return;
+    firedRef.current = true;
+    onPress();
+  };
 
   const animatedStyle = useAnimatedStyle(() => {
     return {
@@ -22,6 +40,7 @@ export function AnswerButton({ label, state = 'default', onPress, disabled }: An
 
   const getBackgroundColor = () => {
     switch (state) {
+      case 'selected': return colors.yellow;
       case 'correct': return colors.green;
       case 'wrong': return colors.wrong;
       case 'disabled': return colors.offwhite;
@@ -37,19 +56,33 @@ export function AnswerButton({ label, state = 'default', onPress, disabled }: An
     <AnimatedTouchableOpacity
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ disabled: !!disabled || state === 'disabled' }}
+      accessibilityState={{ disabled: isDisabled }}
       activeOpacity={0.7}
-      onPress={onPress}
-      onPressIn={() => { scale.value = withSpring(0.95, { damping: 10, stiffness: 200 }); }}
-      onPressOut={() => { scale.value = withSpring(1, { damping: 10, stiffness: 200 }); }}
-      disabled={disabled || state === 'disabled'}
+      hitSlop={6}
+      onPress={fire}
+      onPressIn={() => {
+        scale.value = withTiming(0.95, { duration: 60 });
+        fire();
+      }}
+      onPressOut={() => { scale.value = withTiming(1, { duration: 80 }); }}
+      disabled={isDisabled}
       style={[
         styles.answerContainer,
         { backgroundColor: getBackgroundColor() },
         animatedStyle
       ]}
     >
-      <Text style={[styles.answerText, { color: getTextColor() }]}>{label}</Text>
+      <Text
+        style={[
+          styles.answerText,
+          { color: getTextColor(), fontSize: width < 340 ? 16 : width < 400 ? 18 : 20 },
+        ]}
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.6}
+      >
+        {label}
+      </Text>
     </AnimatedTouchableOpacity>
   );
 }
@@ -127,6 +160,7 @@ const styles = StyleSheet.create({
     borderRadius: layout.borderRadius.lg,
     paddingVertical: spacing.lg,
     paddingHorizontal: spacing.md,
+    minHeight: 56,
     alignItems: 'center',
     justifyContent: 'center',
     width: '100%',

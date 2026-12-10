@@ -38,7 +38,7 @@ export function OutgoingChallengeModal({ visible, status, challengedName, gameTy
                 <Text style={{ color: colors.orange }}>
                   {challengedName}
                 </Text>{" "}
-                TO ACCEPT YOUR {gameType === "tug" ? "MATH TUG OF WAR" : gameType === "quiz" ? "AI QUIZ" : gameType === "flags" ? "FLAG GUESSING" : gameType === "pong" ? "AIR HOCKEY (PONG)" : gameType === "ttt" ? "TIC-TAC-TOE" : "MATH"} CHALLENGE...
+                TO ACCEPT YOUR {gameType === "tug" ? "MATH TUG OF WAR" : gameType === "quiz" ? "AI QUIZ" : gameType === "flags" ? "FLAG GUESSING" : gameType === "ttt" ? "TIC-TAC-TOE" : "MATH"} CHALLENGE...
               </>
             )}
           </Text>

@@ -3,7 +3,7 @@
 1v1 real-time duel game — Expo (web/Android/iOS) client, Cloudflare Worker backend
 (Workers Static Assets + D1 + Durable Objects with WebSocket Hibernation).
 
-Game modes live in `shared/` (`math`, `tug`, `quiz`, `flags`, `pong`, `tictactoe`);
+Game modes live in `shared/` (`math`, `tug`, `quiz`, `flags`, `tictactoe`);
 the wire protocol is `shared/protocol.ts`. See `AGENTS.md` for the architecture
 map, commands, and Cloudflare free-plan invariants.
 
