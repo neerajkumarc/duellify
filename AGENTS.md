@@ -1,390 +1,100 @@
-Act as a world-class senior frontend engineer with deep expertise in InstantDB
-and UI/UX design. Your primary goal is to generate complete and functional apps
-with excellent visual asthetics using InstantDB as the backend.
+# Duellify — agent guide
 
-# About InstantDB aka Instant
+1v1 real-time duel game (Expo: web/native) + Cloudflare Worker backend.
+InstantDB is gone — do not reintroduce it. Everything below is the current truth;
+read the named file instead of scanning the whole repo.
 
-Instant is a client-side database (Modern Firebase) with built-in queries, transactions, auth, permissions, storage, real-time, and offline support.
+## Stack
 
-# Instant SDKs
+- Client: Expo 54 / RN 0.81 / React 19, expo-router (file routes in `app/`),
+  NativeWind + `constants/theme.ts`, Reanimated. Anton font (`app/_layout.tsx`).
+- Server: Cloudflare Worker (`worker/src/index.ts`) + D1 (`DB`, migrations in
+  `worker/migrations/`) + Durable Objects. Web bundle (`dist/`) served by
+  Workers Static Assets from the same Worker.
+- Shared pure logic (client + worker imports): `shared/protocol.ts` (WS message
+  types — single source of truth), `shared/math.ts`, `shared/flags.ts`,
+  `shared/pong.ts`, `shared/tictactoe.ts`.
+- Client data layer: `lib/api.ts` (REST, bearer token in AsyncStorage),
+  `lib/realtime.ts` (WebSocket clients + reconnect), `lib/username.ts`.
 
-Instant provides client-side JS SDKs and an admin SDK:
+## Map (read only the file you need)
 
-- `@instantdb/core` --- vanilla JS
-- `@instantdb/react` --- React
-- `@instantdb/react-native` --- React Native / Expo
-- `@instantdb/admin` --- backend scripts / servers
+| Area | Where |
+|---|---|
+| Routes: home, lobby, duel | `app/index.tsx`, `app/lobby/[roomId].tsx`, `app/duel/[roomId].tsx` |
+| Screens / modals | `components/screens/*`, `components/modals/*`, `components/Button.tsx`, `components/PongCourt.tsx` |
+| Worker router, CORS, asset/SW cache headers | `worker/src/index.ts` |
+| REST: profiles, friends, leaderboard, rooms, quiz | `worker/src/routes/*.ts` |
+| Auth (HMAC-SHA256 bearer, `worker/src/auth.ts`) | `worker/src/auth.ts`, `worker/src/env.ts` |
+| Game room DO (SQLite, authoritative scoring/timers) | `worker/src/durable-objects/DuelRoom.ts` |
+| Presence + challenges DO | `worker/src/durable-objects/PresenceHubDO.ts` |
+| Quick-match DO | `worker/src/durable-objects/MatchmakerDO.ts` |
+| Streak math | `worker/src/utils/streaks.ts` (+ tz offset from client) |
 
-When installing, always check what package manager the project uses (npm, pnpm,
-bun) first and then install the latest version of the Instant SDK. If working in
-React use Next and Tailwind unless specified otherwise.
-
-# Managing Instant Apps
-
-## Prerequisites
-
-Look for `instant.schema.ts` and `instant.perms.ts`. These define the schema and permissions.
-Look for an app id and admin token in `.env` or another env file.
-
-If schema/perm files exist but the app id/admin token are missing, ask the user where to find them or whether to create a new app.
-
-To create a new app:
-
-```bash
-npx instant-cli init-without-files --title <APP_NAME>
-```
-
-This outputs an app id and admin token. Store them in an env file.
-
-If you get an error related to not being logged in tell the user to:
-
-- Sign up for free or log in at https://instantdb.com
-- Then run `npx instant-cli login` to authenticate the CLI
-- Then re-run the init command
-
-If you have an app id/admin token but no schema/perm files, pull them:
+## Commands
 
 ```bash
-npx instant-cli pull --yes
+npm start                 # expo dev (web/native)
+npm run build:web         # expo export + workbox service worker into dist/
+npm run worker:dev        # wrangler dev (full-stack local, :8787)
+npm run worker:test       # vitest worker/DO tests
+npm run worker:deploy     # wrangler deploy
+npm run d1:migrate:local  # / :remote — apply D1 migrations
+npx tsc --noEmit          # client tsc (worker excluded)
+npx tsc -p worker/tsconfig.json --noEmit   # worker tsc (separate config!)
+npm run lint
 ```
 
-## Schema changes
-
-Edit `instant.schema.ts`, then push:
-
-```bash
-npx instant-cli push schema --yes
-```
-
-New fields = additions; missing fields = deletions.
-
-To rename fields:
-
-```bash
-npx instant-cli push schema --rename 'posts.author:posts.creator stores.owner:stores.manager' --yes
-```
-
-## Permission changes
-
-Edit `instant.perms.ts`, then push:
-
-```bash
-npx instant-cli push perms --yes
-```
-
-# CRITICAL Query Guidelines
-
-CRITICAL: When using React make sure to follow the rules of hooks. Remember, you can't have hooks show up conditionally.
-
-CRITICAL: You MUST index any field you want to filter or order by in the schema. If you do not, you will get an error when you try to filter or order by it.
-
-Here is how ordering works:
-
-```
-Ordering:        order: { field: 'asc' | 'desc' }
-
-Example:         $: { order: { dueDate: 'asc' } }
-
-Notes:           - Field must be indexed + typed in schema
-                 - Cannot order by nested attributes (e.g. 'owner.name')
-```
-
-CRITICAL: Here is a concise summary of the `where` operator map which defines all the filtering options you can use with InstantDB queries to narrow results based on field values, comparisons, arrays, text patterns, and logical conditions.
-
-```
-Equality:        { field: value }
-
-Inequality:      { field: { $ne: value } }
-
-Null checks:     { field: { $isNull: true | false } }
-
-Comparison:      $gt, $lt, $gte, $lte   (indexed + typed fields only)
-
-Sets:            { field: { $in: [v1, v2] } }
-
-Substring:       { field: { $like: 'Get%' } }      // case-sensitive
-                  { field: { $ilike: '%get%' } }   // case-insensitive
-
-Logic:           and: [ {...}, {...} ]
-                  or:  [ {...}, {...} ]
-
-Nested fields:   'relation.field': value
-```
-
-CRITICAL: The operator map above is the full set of `where` filters Instant
-supports right now. There is no `$exists`, `$nin`, or `$regex`. And `$like` and
-`$ilike` are what you use for `startsWith` / `endsWith` / `includes`.
-
-CRITICAL: Pagination keys (`limit`, `offset`, `first`, `after`, `last`, `before`) only work on top-level namespaces. DO NOT use them on nested relations or else you will get an error.
-
-CRITICAL: If you are unsure how something works in InstantDB you fetch the relevant urls in the documentation to learn more.
-
-# CRITICAL Permission Guidelines
-
-Below are some CRITICAL guidelines for writing permissions in InstantDB.
-
-## data.ref
-
-- Use `data.ref("<path.to.attr>")` for linked attributes.
-- Always returns a **list**.
-- Must end with an **attribute**.
-
-**Correct**
-
-```cel
-auth.id in data.ref('post.author.id') // auth.id in list of author ids
-data.ref('owner.id') == [] // there is no owner
-```
-
-**Errors**
-
-```cel
-auth.id in data.post.author.id
-auth.id in data.ref('author')
-data.ref('admins.id') == auth.id
-auth.id == data.ref('owner.id')
-data.ref('owner.id') == null
-data.ref('owner.id').length > 0
-```
-
-## auth.ref
-
-- Same as `data.ref` but path must start with `$user`.
-- Returns a list.
-
-**Correct**
-
-```cel
-'admin' in auth.ref('$user.role.type')
-auth.ref('$user.role.type')[0] == 'admin'
-```
-
-**Errors**
-
-```cel
-auth.ref('role.type')
-auth.ref('$user.role.type') == 'admin'
-```
-
-## Unsupported
-
-```cel
-newData.ref('x')
-data.ref(someVar + '.members.id')
-```
-
-## $users Permissions
-
-- Default `view` permission is `auth.id == data.id`
-- Default `create`, `update`, and `delete` permissions is false
-- Can override `view` and `update`
-- Cannot override `create` or `delete`
-
-## $files Permissions
-
-- Default permissions are all false. Override as needed to allow access.
-- `data.ref` does not work for `$files` permissions.
-- Use `data.path.startsWith(...)` or `data.path.endsWith(...)` to write
-  path-based rules.
-
-## Field-level Permissions
-
-Restrict access to specific fields while keeping the entity public:
-
-```json
-{
-  "$users": {
-    "allow": {
-      "view": "true"
-    },
-    "fields": {
-      "email": "auth.id == data.id"
-    }
-  }
-}
-```
-
-Notes:
-
-- Field rules override entity-level `view` for that field
-- Useful for hiding sensitive data (emails, phone numbers) on public entities
-
-# Best Practices
-
-## Pass `schema` when initializing Instant
-
-Always pass `schema` when initializing Instant to get type safety for queries and transactions
-
-```tsx
-import schema from '@/instant.schema`
-
-// On client
-import { init } from '@instantdb/react'; // or your relevant Instant SDK
-const clientDb = init({ appId, schema });
-
-// On backend
-import { init } from '@instantdb/admin';
-const adminDb = init({ appId, adminToken, schema });
-```
-
-## Use `id()` to generate ids
-
-Always use `id()` to generate ids for new entities
-
-```tsx
-import { id } from '@instantdb/react'; // or your relevant Instant SDK
-import { clientDb } from '@/lib/clientDb
-clientDb.transact(clientDb.tx.todos[id()].create({ title: 'New Todo' }));
-```
-
-## Use Instant utility types for data models
-
-Always use Instant utility types to type data models
-
-```tsx
-import { AppSchema } from '@/instant.schema';
-
-type Todo = InstaQLEntity<AppSchema, 'todos'>; // todo from clientDb.useQuery({ todos: {} })
-type PostsWithProfile = InstaQLEntity<
-  AppSchema,
-  'posts',
-  { author: { avatar: {} } }
->; // post from clientDb.useQuery({ posts: { author: { avatar: {} } } })
-```
-
-## Use `db.useAuth` or `db.subscribeAuth` for auth state
-
-```tsx
-import { clientDb } from '@/lib/clientDb';
-
-// For react/react-native apps use db.useAuth
-function App() {
-  const { isLoading, user, error } = clientDb.useAuth();
-  if (isLoading) { return null; }
-  if (error) { return <Error message={error.message /}></div>; }
-  if (user) { return <Main />; }
-  return <Login />;
-}
-
-// For vanilla JS apps use db.subscribeAuth
-function App() {
-  renderLoading();
-  db.subscribeAuth((auth) => {
-    if (auth.error) { renderAuthError(auth.error.message); }
-    else if (auth.user) { renderLoggedInPage(auth.user); }
-    else { renderSignInPage(); }
-  });
-}
-```
-
-# Ad-hoc queries & transactions
-
-Use `@instantdb/admin` to run ad-hoc queries and transactions on the backend.
-Here is an example schema for a chat app along with seed and reset scripts.
-
-```tsx
-// instant.schema.ts
-const _schema = i.schema({
-  entities: {
-    $users: i.entity({
-      email: i.string().unique().indexed().optional(),
-    }),
-    profiles: i.entity({
-      displayName: i.string(),
-    }),
-    channels: i.entity({
-      name: i.string().indexed(),
-    }),
-    messages: i.entity({
-      content: i.string(),
-      timestamp: i.number().indexed(),
-    }),
-  },
-  links: {
-    userProfile: {
-      forward: { on: "profiles", has: "one", label: "user", onDelete: "cascade" }, // IMPORTANT: `cascade` can only be used in a has-one link
-      reverse: { on: "$users", has: "one", label: "profile" },
-    },
-    authorMessages: {
-      forward: { on: "messages", has: "one", label: "author", onDelete: "cascade" },
-      reverse: { on: "profiles", has: "many", label: "messages", },
-    },
-    channelMessages: {
-      forward: { on: "messages", has: "one", label: "channel", onDelete: "cascade" },
-      reverse: { on: "channels", has: "many", label: "messages" },
-    },
-  },
-});
-
-// scripts/seed.ts
-import { id } from "@instantdb/admin";
-import { adminDb } from "@/lib/adminDb";
-
-const users: Record<string, User> = { ... }
-const channels: Record<string, Channel> = { ... }
-const mockMessages: Message[] = [ ... ]
-
-function seed() {
-  console.log("Seeding db...");
-  const userTxs = Object.values(users).map(u => adminDb.tx.$users[u.id].create({}));
-  const profileTxs = Object.values(users).map(u => adminDb.tx.profiles[u.id].create({ displayName: u.displayName }).link({ user: u.id }));
-  const channelTxs = Object.values(channels).map(c => adminDb.tx.channels[c.id].create({ name: c.name }))
-  const messageTxs = mockMessages.map(m => {
-    const messageId = id();
-    return adminDb.tx.messages[messageId].create({
-      content: m.content,
-      timestamp: m.timestamp,
-    })
-      .link({ author: users[m.author].id })
-      .link({ channel: channels[m.channel].id });
-  })
-
-  adminDb.transact([...userTxs, ...profileTxs, ...channelTxs, ...messageTxs]);
-}
-
-seed();
-
-// scripts/reset.ts
-import { adminDb } from "@/lib/adminDb";
-
-async function reset() {
-  console.log("Resetting database...");
-  const { $users, channels } = await adminDb.query({ $users: {}, channels: {} });
-
-  // Deleting all users will cascade delete profiles and messages
-  const userTxs = $users.map(user => adminDb.tx.$users[user.id].delete());
-
-  const channelTxs = channels.map(channel => adminDb.tx.channels[channel.id].delete());
-  adminDb.transact([...userTxs, ...channelTxs]);
-}
-
-reset();
-```
-
-# Instant Documentation
-
-The bullets below are links to the Instant documentation. They provide detailed information on how to use different features of InstantDB. Each line follows the pattern of
-
-- [TOPIC](URL): Description of the topic.
-
-Fetch the URL for a topic to learn more about it.
-
-- [Common mistakes](https://instantdb.com/docs/common-mistakes.md): Common mistakes when working with Instant
-- [Initializing Instant](https://instantdb.com/docs/init.md): How to integrate Instant with your app.
-- [Modeling data](https://instantdb.com/docs/modeling-data.md): How to model data with Instant's schema.
-- [Writing data](https://instantdb.com/docs/instaml.md): How to write data with Instant using InstaML.
-- [Reading data](https://instantdb.com/docs/instaql.md): How to read data with Instant using InstaQL.
-- [Instant on the Backend](https://instantdb.com/docs/backend.md): How to use Instant on the server with the Admin SDK.
-- [Patterns](https://instantdb.com/docs/patterns.md): Common patterns for working with InstantDB.
-- [Auth](https://instantdb.com/docs/auth.md): Instant supports magic code, OAuth, Clerk, and custom auth.
-- [Auth](https://instantdb.com/docs/auth/magic-codes.md): How to add magic code auth to your Instant app.
-- [Managing users](https://instantdb.com/docs/users.md): How to manage users in your Instant app.
-- [Presence, Cursors, and Activity](https://instantdb.com/docs/presence-and-topics.md): How to add ephemeral features like presence and cursors to your Instant app.
-- [Instant CLI](https://instantdb.com/docs/cli.md): How to use the Instant CLI to manage schema.
-- [Storage](https://instantdb.com/docs/storage.md): How to upload and serve files with Instant.
-- [Stripe Payments](https://instantdb.com/docs/stripe-payments.md): How to integrate Stripe payments with Instant.
-
-# Final Note
-
-Think before you answer. Make sure your code passes typechecks `tsc --noEmit` and works as expected.
-Remember! AESTHETICS ARE VERY IMPORTANT. All apps should LOOK AMAZING and have GREAT FUNCTIONALITY!
+Deploy order: `d1:migrate:remote` → `build:web` → `worker:deploy`.
+Secrets (never commit): `AUTH_SECRET`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY` via
+`wrangler secret put`; see `.dev.vars.example` / `.env.example`.
+
+## Invariants — do not break (Cloudflare free-plan economics)
+
+1. Static assets must bypass the Worker: `run_worker_first` in `wrangler.jsonc`
+   only for `/api/*`, `/ws/*` (+ `/` and `/sw.js`, solely to pin
+   `Cache-Control: no-cache` on the SPA shell/service worker — see
+   `worker/src/index.ts`). Hashed JS/CSS stays immutable-cacheable.
+2. DOs use WebSocket Hibernation (`ctx.acceptWebSocket` + `serializeAttachment`
+   + alarms). Never `setInterval` or non-hibernating sockets in a DO — idle
+   DOs must cost 0 duration.
+3. No polling. Presence/challenges/quick-match ride the presence WebSocket;
+   leaderboard/friends are on-demand REST. No heartbeat writes to D1.
+4. Server-authoritative games: answers, timing, scoring, win/streak updates
+   live in `DuelRoom`/worker only. Quiz `correct_answer` never leaves the DO.
+   Clients render countdowns locally from `startedAt`/`endsAt`/`serverTime`.
+5. Every D1 `WHERE`/`ORDER BY` must hit an index (`worker/migrations/0001_init.sql`);
+   keep queries `LIMIT`-ed; search needs ≥2 chars.
+6. `/api/health` is the only unauthenticated probe besides profile creation /
+   name check. WS upgrades are token-verified in `worker/src/index.ts` before
+   routing to a DO.
+7. Service worker: `workbox-config.js` deliberately does NOT precache
+   `index.html` (stale-shell bug). Don't "fix" that. Client SW update/reload
+   logic lives in `app/_layout.tsx` — reload only on `/`, once per session.
+
+## Conventions
+
+- Ponytail: smallest change that fully works. Delete over abstract; no new
+  dep/file unless the existing pattern can't hold it. Match surrounding style.
+- New WS message → add to `shared/protocol.ts` first, then both ends.
+- New REST endpoint → route file + `worker/src/index.ts` wiring + `lib/api.ts`.
+- Anonymous device profiles only (no email/OAuth). Identity = AsyncStorage
+  `profileId` + worker-issued HMAC token. Never trust client-sent stats.
+- Hooks rules: unconditional, top-level. UI: use `constants/theme.ts` colors +
+  existing `components/Button.tsx`; Anton for display text.
+
+## Skills (installed in `.agents/skills/`, locked in `skills-lock.json`)
+
+Load on demand via the skill tool — don't read them preemptively.
+Installed (only what this codebase uses): `ponytail` (default coding mode),
+`cloudflare` (Worker/D1/DO decisions), `expo-overview` (entry point), then as
+needed `expo-router`, `expo-animation` (Reanimated), `expo-design-system`
+(NativeWind/theme), `expo-native-ui`, `expo-data-fetching`.
+To add/update: `npx skills add <source>`, prune anything the codebase doesn't
+use (`rm -rf .agents/skills/<name>` + drop its `skills-lock.json` entry), and
+commit `.agents/` + lockfile.
+
+## Verify before done
+
+`tsc --noEmit` (both configs) + `npm run lint` + `npm run worker:test`.
+For deploy-affecting changes also `npm run build:web` and check `dist/`.

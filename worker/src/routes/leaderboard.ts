@@ -35,5 +35,9 @@ export async function handleLeaderboardRoute(
   const hasMore = rows.length > limit;
   const entries: ProfileDTO[] = rows.slice(0, limit).map(mapProfileRow);
 
-  return jsonResponse({ entries, hasMore }, 200);
+  // Only public/cacheable REST route: let browsers (web target) serve repeat
+  // views from cache instead of spending a Worker request + D1 scan each time.
+  return jsonResponse({ entries, hasMore }, 200, {
+    "Cache-Control": "public, max-age=30, stale-while-revalidate=60",
+  });
 }

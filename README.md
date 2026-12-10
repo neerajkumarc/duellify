@@ -1,15 +1,19 @@
-# Welcome to your InstantDB Expo app 👋
+# Duellify
 
-This is an Expo project scaffolded with create-instant-app.
+1v1 real-time duel game — Expo (web/Android/iOS) client, Cloudflare Worker backend
+(Workers Static Assets + D1 + Durable Objects with WebSocket Hibernation).
 
-To run the development server:
-`npm run start`
+Game modes live in `shared/` (`math`, `tug`, `quiz`, `flags`, `pong`, `tictactoe`);
+the wire protocol is `shared/protocol.ts`. See `AGENTS.md` for the architecture
+map, commands, and Cloudflare free-plan invariants.
 
-To push schema changes:
-`npx instant-cli push`
+```bash
+npm start            # Expo dev server
+npm run worker:dev   # full-stack local on http://localhost:8787
+npm run build:web    # production web build (+ service worker) into dist/
+npm run worker:deploy
+```
 
-To pull schema changes:
-`npx instant-cli pull`
-
-
-Got any feedback or questions? Join our [Discord](https://discord.gg/hgVf9R6SBm)
+Requires `.env` (`EXPO_PUBLIC_API_URL` for native) and worker secrets
+`AUTH_SECRET`, `GROQ_API_KEY`/`DEEPSEEK_API_KEY` — see `.env.example` and
+`.dev.vars.example`. Run `npm run d1:migrate:remote` before first deploy.

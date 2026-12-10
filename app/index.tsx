@@ -296,11 +296,14 @@ export default function HomeScreen() {
     }
   }, []);
 
+  // Friends data doesn't depend on the visible screen — refetching on every
+  // screenState change burned a Worker+D1 request per tab switch. Post-
+  // mutation refreshes call refreshFriends() explicitly (accept/decline/etc).
   useEffect(() => {
     if (profileId) {
       void refreshFriends();
     }
-  }, [profileId, screenState, refreshFriends]);
+  }, [profileId, refreshFriends]);
 
   const pendingCount = incomingRequests.filter((f) => f.status === "pending").length;
 
@@ -308,7 +311,11 @@ export default function HomeScreen() {
   const nameToCheck = debouncedName.trim();
 
   useEffect(() => {
-    if (nameToCheck.length < 3) {
+    // Own current name is trivially available — don't spend a request on it.
+    if (
+      nameToCheck.length < 3 ||
+      nameToCheck.toLowerCase() === myProfile?.name?.trim().toLowerCase()
+    ) {
       setNameCheckAvailable(null);
       return;
     }
@@ -323,7 +330,7 @@ export default function HomeScreen() {
     return () => {
       cancelled = true;
     };
-  }, [debouncedName, nameToCheck, myProfile?.id]);
+  }, [debouncedName, nameToCheck, myProfile?.id, myProfile?.name]);
 
   const isUsernameTaken = !!(
     isNameEdited &&
@@ -832,6 +839,7 @@ export default function HomeScreen() {
         zoomInAnimation={zoomInAnimation}
         onContinue={handleCreateProfile}
         isUsernameTaken={isUsernameTaken}
+        errorMessage={profileError}
       />
 
       <StreakCelebrationModal

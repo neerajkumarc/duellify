@@ -6,7 +6,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { generateQuizQuestions } from "../src/routes/quiz";
-import { apiFetch, setupTestDb } from "./helpers";
+import { apiFetch, createTestProfile, setupTestDb } from "./helpers";
 
 describe("POST /api/v1/quiz/generate", () => {
   beforeEach(async () => {
@@ -18,19 +18,29 @@ describe("POST /api/v1/quiz/generate", () => {
   });
 
   it("validates topic input and returns 400 on invalid topic", async () => {
+    const { token } = await createTestProfile("QuizValidator");
     const emptyRes = await apiFetch("/api/v1/quiz/generate", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ topic: "   ", count: 5 }),
     });
     expect(emptyRes.status).toBe(400);
 
     const longRes = await apiFetch("/api/v1/quiz/generate", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ topic: "x".repeat(61), count: 5 }),
     });
     expect(longRes.status).toBe(400);
+  });
+
+  it("rejects unauthenticated calls (endpoint spends AI quota)", async () => {
+    const res = await apiFetch("/api/v1/quiz/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ topic: "Astronomy", count: 5 }),
+    });
+    expect(res.status).toBe(401);
   });
 
   it("returns 503 when neither GROQ_API_KEY, DEEPSEEK_API_KEY nor QUIZ_BACKEND_URL is configured", async () => {
@@ -81,9 +91,10 @@ describe("POST /api/v1/quiz/generate", () => {
     );
 
     const ctx = createExecutionContext();
+    const { token } = await createTestProfile("QuizCaller");
     const req = new Request("https://example.com/api/v1/quiz/generate", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ topic: "Astronomy", count: 5 }),
     });
 
@@ -129,9 +140,10 @@ describe("POST /api/v1/quiz/generate", () => {
     );
 
     const ctx = createExecutionContext();
+    const { token } = await createTestProfile("QuizCaller");
     const req = new Request("https://example.com/api/v1/quiz/generate", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ topic: "Geography", count: 5 }),
     });
 

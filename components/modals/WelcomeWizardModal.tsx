@@ -11,6 +11,7 @@ interface WelcomeWizardModalProps {
   zoomInAnimation: any;
   onContinue: () => void;
   isUsernameTaken?: boolean;
+  errorMessage?: string | null;
 }
 
 export function WelcomeWizardModal({
@@ -21,6 +22,7 @@ export function WelcomeWizardModal({
   zoomInAnimation,
   onContinue,
   isUsernameTaken,
+  errorMessage,
 }: WelcomeWizardModalProps) {
   if (!visible) return null;
 
@@ -115,6 +117,11 @@ export function WelcomeWizardModal({
               {isUsernameTaken && (
                 <Text style={{ fontFamily: "Anton_400Regular", fontSize: 11, color: colors.wrong, marginTop: 4, textTransform: "uppercase" }}>
                   ⚠️ NICKNAME ALREADY TAKEN
+                </Text>
+              )}
+              {!isUsernameTaken && errorMessage && (
+                <Text style={{ fontFamily: "Anton_400Regular", fontSize: 11, color: colors.wrong, marginTop: 4, textTransform: "uppercase" }}>
+                  ⚠️ {errorMessage}
                 </Text>
               )}
             </View>

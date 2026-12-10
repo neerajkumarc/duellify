@@ -266,7 +266,7 @@ export function ChooseScreen({
             <View style={[styles.tileAccentCircleBR, { backgroundColor: colors.orange + "22" }]} />
             <Text style={styles.tileEmoji}>🪢</Text>
             <View style={styles.tileText}>
-              <Text style={[styles.cardTag, { backgroundColor: colors.orange, color: colors.white, fontSize: 9, marginBottom: 6 }]}>
+              <Text style={[styles.cardTag, { backgroundColor: colors.orange, color: colors.black, fontSize: 9, marginBottom: 6 }]}>
                 RAPID FIRE
               </Text>
               <Text style={styles.tileTitle} numberOfLines={2}>TUG OF WAR</Text>
@@ -353,7 +353,7 @@ export function ChooseScreen({
             <View style={[styles.tileAccentCircleBR, { backgroundColor: colors.purple + "22" }]} />
             <Text style={[styles.tileEmoji, { fontSize: 32 }]}>❌⭕</Text>
             <View style={styles.tileText}>
-              <Text style={[styles.cardTag, { backgroundColor: colors.purple, color: colors.white, fontSize: 9, marginBottom: 6 }]}>
+              <Text style={[styles.cardTag, { backgroundColor: colors.purple, color: colors.black, fontSize: 9, marginBottom: 6 }]}>
                 STRATEGY
               </Text>
               <Text style={styles.tileTitle} numberOfLines={2}>TIC TAC TOE</Text>
@@ -376,7 +376,7 @@ export function ChooseScreen({
             <View style={[styles.tileAccentCircleBR, { backgroundColor: colors.orange + "22" }]} />
             <Text style={styles.tileEmoji}>🏓</Text>
             <View style={styles.tileText}>
-              <Text style={[styles.cardTag, { backgroundColor: colors.orange, color: colors.white, fontSize: 9, marginBottom: 6 }]}>
+              <Text style={[styles.cardTag, { backgroundColor: colors.orange, color: colors.black, fontSize: 9, marginBottom: 6 }]}>
                 REFLEX
               </Text>
               <Text style={styles.tileTitle} numberOfLines={2}>PONG DUEL</Text>
@@ -406,7 +406,7 @@ export function ChooseScreen({
                   CREATE YOUR OWN TRIVIA DUEL
                 </Text>
               </View>
-              <Text style={[styles.cardTag, { backgroundColor: colors.purple, color: colors.white, fontSize: 10, marginBottom: 0 }]}>
+              <Text style={[styles.cardTag, { backgroundColor: colors.purple, color: colors.black, fontSize: 10, marginBottom: 0 }]}>
                 CUSTOM
               </Text>
             </View>

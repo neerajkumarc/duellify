@@ -120,6 +120,11 @@ export default function DuelScreen() {
     const [timeLeft, setTimeLeft] = useState<number>(
         Math.round(MODE_DURATION_MS[initialGameType] / 1000)
     );
+    // Tick runs at 10Hz for timely phase transitions, but the displayed
+    // values are whole seconds — only setState when the second changes,
+    // so the 2k-line duel screen doesn't re-render 10x/second.
+    const countdownValueRef = useRef<number>(3);
+    const timeLeftRef = useRef<number>(Math.round(MODE_DURATION_MS[initialGameType] / 1000));
 
     // Local Player State
     const [questionIndex, setQuestionIndex] = useState<number>(0);
@@ -174,6 +179,7 @@ export default function DuelScreen() {
     const pongMyPaddleRef = useRef<number>(COURT_W / 2);
     const pongOppPaddleRef = useRef<number>(COURT_W / 2);
     const pongLastMoveSendRef = useRef<number>(0);
+    const pongLastSentPaddleRef = useRef<number | null>(null);
     const pongPauseUntilRef = useRef<number>(0);
     const pongNextServeTowardRef = useRef<PongSide>("bottom");
     const pongOpponentIdRef = useRef<string | null>(null);
@@ -187,6 +193,7 @@ export default function DuelScreen() {
             pongPauseUntilRef.current = 0;
             pongNextServeTowardRef.current = toward;
             pongMyPaddleRef.current = COURT_W / 2;
+            pongLastSentPaddleRef.current = null;
             pongOppPaddleRef.current = COURT_W / 2;
             pongBallX.value = COURT_W / 2;
             pongBallY.value = COURT_H / 2;
@@ -206,8 +213,14 @@ export default function DuelScreen() {
                 pongBottomPaddleX.value = clamped;
             }
             const now = Date.now();
-            if (now - pongLastMoveSendRef.current >= 33) {
+            // Skip no-op sends (stationary paddle): each WS message costs
+            // relay requests against the Cloudflare free-plan quota.
+            if (
+                clamped !== pongLastSentPaddleRef.current &&
+                now - pongLastMoveSendRef.current >= 33
+            ) {
                 pongLastMoveSendRef.current = now;
+                pongLastSentPaddleRef.current = clamped;
                 clientRef.current?.pongMove(clamped);
             }
         },
@@ -688,10 +701,12 @@ export default function DuelScreen() {
             if (phase === "countdown") {
                 if (remaining <= 0) {
                     setPhase("playing");
-                } else {
+                } else if (remaining !== countdownValueRef.current) {
+                    countdownValueRef.current = remaining;
                     setCountdownValue(remaining);
                 }
-            } else {
+            } else if (remaining !== timeLeftRef.current) {
+                timeLeftRef.current = remaining;
                 setTimeLeft(remaining);
             }
         };
@@ -750,9 +765,10 @@ export default function DuelScreen() {
             lastTs = ts;
 
             // Goal pause: hold a stationary center ball, then re-serve toward
-            // the player who just conceded.
+            // the player who just conceded. The forced broadcast at goal time
+            // already told the guest; re-sending the same stationary ball
+            // every 33ms for 700ms just burns relay quota.
             if (Date.now() < pongPauseUntilRef.current) {
-                broadcastBall();
                 return;
             }
             if (pongPauseUntilRef.current !== 0) {

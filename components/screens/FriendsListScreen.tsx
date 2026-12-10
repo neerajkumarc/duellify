@@ -157,23 +157,27 @@ export function FriendsListScreen({
                                 onPress={() => handleFriendAction(user)}
                                 style={[styles.friendCardBtnChallenge, { backgroundColor: colors.orange }]}
                               >
-                                <Text style={[styles.friendChallengeBtnText, { color: colors.white }]}>⏳ CANCEL</Text>
+                                <Text style={styles.friendChallengeBtnText}>⏳ CANCEL</Text>
                               </TouchableOpacity>
                             );
                           } else {
                             return (
                               <View style={{ flexDirection: "row", gap: 6 }}>
                                 <TouchableOpacity
+                                  accessibilityRole="button"
+                                  accessibilityLabel={`Accept friend request from ${user.name}`}
                                   onPress={() => handleFriendAction(user)}
                                   style={styles.friendCardBtnAccept}
                                 >
-                                  <Ionicons name="checkmark" size={18} color={colors.white} />
+                                  <Ionicons name="checkmark" size={18} color={colors.black} />
                                 </TouchableOpacity>
                                 <TouchableOpacity
+                                  accessibilityRole="button"
+                                  accessibilityLabel={`Decline friend request from ${user.name}`}
                                   onPress={() => handleDeclineFriendRequest(user)}
                                   style={styles.friendCardBtnDecline}
                                 >
-                                  <Ionicons name="close" size={18} color={colors.white} />
+                                  <Ionicons name="close" size={18} color={colors.black} />
                                 </TouchableOpacity>
                               </View>
                             );
@@ -184,10 +188,12 @@ export function FriendsListScreen({
                           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                             <Text style={{ fontFamily: "Anton_400Regular", color: colors.green, fontSize: 14 }}>👥 FRIENDS</Text>
                             <TouchableOpacity
+                              accessibilityRole="button"
+                              accessibilityLabel={`Remove friend ${user.name}`}
                               onPress={() => handleFriendAction(user)}
                               style={[styles.friendCardBtnDecline, { padding: 6 }]}
                             >
-                              <Ionicons name="trash-outline" size={14} color={colors.white} />
+                              <Ionicons name="trash-outline" size={14} color={colors.black} />
                             </TouchableOpacity>
                           </View>
                         );
@@ -421,7 +427,8 @@ const styles = StyleSheet.create({
   friendChallengeBtnText: {
     fontFamily: "Anton_400Regular",
     fontSize: 14,
-    color: colors.white,
+    // Rendered on green/orange fills only — black passes AA, white does not.
+    color: colors.black,
   },
   emptyFriendsCard: {
     backgroundColor: colors.black,

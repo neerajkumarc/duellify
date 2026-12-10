@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type PropsWithChildren } from "react";
 import {
   DarkTheme,
   ThemeProvider,
@@ -11,7 +11,8 @@ import Head from "expo-router/head";
 import { StatusBar } from "expo-status-bar";
 import "react-native-reanimated";
 import { View, Platform, StyleSheet } from "react-native";
-import { colors } from "../constants/theme";
+import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
+import { colors, spacing } from "../constants/theme";
 
 const customDark = {
   ...DarkTheme,
@@ -122,6 +123,7 @@ export default function RootLayout() {
   }
 
   return (
+    <SafeAreaProvider>
     <ThemeProvider value={customDark}>
       <Head>
         <title>Duellify</title>
@@ -134,7 +136,7 @@ export default function RootLayout() {
         <link rel="manifest" href="/manifest.json" />
         <meta name="theme-color" content="#0a0a0a" />
       </Head>
-      <View style={styles.outerContainer}>
+      <InsetsContainer>
         <View style={styles.innerContainer}>
           <Stack
             screenOptions={{
@@ -149,9 +151,30 @@ export default function RootLayout() {
             <Stack.Screen name="+not-found" options={{ title: "Page Not Found | Duellify" }} />
           </Stack>
         </View>
-      </View>
+      </InsetsContainer>
       <StatusBar style="light" />
     </ThemeProvider>
+    </SafeAreaProvider>
+  );
+}
+
+// Screens already pad layout top by spacing.xl (32) and assume the status
+// bar fits inside it. Only add the part of the real inset that exceeds what
+// screens already reserve — full SafeAreaView padding would double it.
+function InsetsContainer({ children }: PropsWithChildren) {
+  const insets = useSafeAreaInsets();
+  return (
+    <View
+      style={[
+        styles.outerContainer,
+        {
+          paddingTop: Math.max(0, insets.top - spacing.xl),
+          paddingBottom: Math.max(0, insets.bottom - spacing.md),
+        },
+      ]}
+    >
+      {children}
+    </View>
   );
 }
 

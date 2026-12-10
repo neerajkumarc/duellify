@@ -29,15 +29,17 @@ export function AnswerButton({ label, state = 'default', onPress, disabled }: An
     }
   };
 
-  const getTextColor = () => {
-    if (state === 'wrong') return colors.white;
-    return colors.black;
-  };
+  // Black text passes contrast on every answer fill (green/red/white);
+  // white on wrong-red fails WCAG AA.
+  const getTextColor = () => colors.black;
 
   return (
-    <AnimatedTouchableOpacity 
-      activeOpacity={0.7} 
-      onPress={onPress} 
+    <AnimatedTouchableOpacity
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled: !!disabled || state === 'disabled' }}
+      activeOpacity={0.7}
+      onPress={onPress}
       onPressIn={() => { scale.value = withSpring(0.95, { damping: 10, stiffness: 200 }); }}
       onPressOut={() => { scale.value = withSpring(1, { damping: 10, stiffness: 200 }); }}
       disabled={disabled || state === 'disabled'}
@@ -82,14 +84,19 @@ export function CTAButton({ label, variant = 'filled', color = 'green', onPress,
     : [styles.ctaOutline, { borderColor: colors[color] }];
     
   const { emoji, text } = splitEmoji(label);
+  // Black text passes AA on all bright fills (green/orange/wrong/purple);
+  // white on orange/green/red fails. Only a black fill needs white text.
   const textColor = variant === 'outline'
     ? colors[color]
-    : (color === 'black' || color === 'wrong' || color === 'orange' ? colors.white : colors.black);
+    : (color === 'black' ? colors.white : colors.black);
 
   return (
-    <AnimatedTouchableOpacity 
-      activeOpacity={0.7} 
-      onPress={onPress} 
+    <AnimatedTouchableOpacity
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled: !!disabled }}
+      activeOpacity={0.7}
+      onPress={onPress}
       onPressIn={() => { scale.value = withSpring(0.96, { damping: 10, stiffness: 200 }); }}
       onPressOut={() => { scale.value = withSpring(1, { damping: 10, stiffness: 200 }); }}
       disabled={disabled}

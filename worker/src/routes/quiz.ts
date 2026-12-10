@@ -1,4 +1,5 @@
 import type { Env } from "../env";
+import { requireAuth } from "../auth";
 import { errorResponse, jsonResponse, parseJsonBody } from "../utils/http";
 
 export interface QuizQuestion {
@@ -309,6 +310,12 @@ export async function handleQuizRoute(
   if (request.method !== "POST" || url.pathname !== "/api/v1/quiz/generate") {
     return null;
   }
+
+  // This endpoint spends paid AI quota (Groq/DeepSeek); require a session so
+  // anonymous callers can't burn it. In-app quiz generation runs inside
+  // DuelRoom via generateQuizQuestions() directly and is unaffected.
+  const auth = await requireAuth(request, env);
+  if (auth instanceof Response) return auth;
 
   const body = await parseJsonBody<{ topic?: unknown; count?: unknown }>(request);
   if (!body) {
