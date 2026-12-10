@@ -4,6 +4,13 @@ export type PresenceStatus = "idle" | "in-lobby" | "in-game";
 export type RematchState = "none" | "requested" | "declined";
 export type MatchEndReason = "timeout" | "tug_win" | "quiz_complete" | "forfeit" | "ttt_complete";
 
+// Flags questions are always dealt from this fixed-size seeded pool: far more
+// than anyone can answer in the mode duration, so neither player can run out
+// of questions early (and both walk the identical sequence, each at their own
+// pace). Math/tug use the same idea via generateQuestion(index, seed), which
+// is effectively endless. Quiz keeps its configured (15–30) fixed count.
+export const FLAG_QUESTION_COUNT = 100;
+
 export const MODE_DURATION_MS: Record<GameType, number> = {
   math: 60_000,
   tug: 60_000,
@@ -35,8 +42,11 @@ export interface QuestionPayload {
   // over server latency.)
   correctAnswer: number | string;
   // The following question, pre-sent so answering can advance locally with
-  // zero wait. Stored modes (quiz/flags) chain the full remaining list;
-  // math/tug embed one level and the client generates the rest from `seed`.
+  // zero wait. Only quiz chains the full remaining list (the client cannot
+  // derive AI questions); math/tug/flags embed at most one level because the
+  // client derives its own next question from `seed` + its own index — the
+  // same sequence the opponent walks, advanced only when *this* player
+  // answers.
   nextQuestion?: QuestionPayload | null;
 }
 
@@ -182,6 +192,11 @@ export type DuelServerMessage =
       rematchCount: number;
       startedAt: number;
       endsAt: number;
+      // Question 0 (quiz: with the full remaining chain attached), sent with
+      // game_starting — i.e. BEFORE the countdown ends — so both phones
+      // already hold question 0 the moment the countdown flips to playing.
+      // Nobody starts answering while the opponent is still loading.
+      firstQuestion?: QuestionPayload | null;
       serverTime: number;
     }
   | {

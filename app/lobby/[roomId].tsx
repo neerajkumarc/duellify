@@ -616,9 +616,32 @@ export default function LobbyScreen() {
                             }}
                         >
                             <Text style={{ fontFamily: "Anton_400Regular", color: colors.black, fontSize: 14 }}>
-                                🎯 NUMBER OF QUESTIONS: {displayedQuestionCount}
+                                🎯 NUMBER OF QUESTIONS: {activeGameType === "flags" ? 100 : displayedQuestionCount}
                             </Text>
-                            {effectiveIsHost ? (
+                            {activeGameType === "flags" ? (
+                                // Flags always deal from the fixed 100-question seeded pool.
+                                <View
+                                    style={{
+                                        backgroundColor: colors.offwhite,
+                                        borderWidth: 1.5,
+                                        borderColor: colors.black,
+                                        borderRadius: layout.borderRadius.md,
+                                        paddingVertical: 6,
+                                        paddingHorizontal: 12,
+                                        alignItems: "center",
+                                    }}
+                                >
+                                    <Text
+                                        style={{
+                                            fontFamily: "Anton_400Regular",
+                                            fontSize: 13,
+                                            color: colors.black,
+                                        }}
+                                    >
+                                        100 QUESTIONS MATCH
+                                    </Text>
+                                </View>
+                            ) : effectiveIsHost ? (
                                 <View style={{ flexDirection: "row", gap: 8 }}>
                                     {[15, 20, 25, 30].map((count) => {
                                         const isSelected = questionCount === count;

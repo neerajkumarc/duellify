@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
 import { generateQuestion, roomIdToSeed } from "../../../shared/math";
 import {
+  FLAG_QUESTION_COUNT,
   MODE_DURATION_MS,
   type DuelClientMessage,
   type DuelPlayerSnapshot,
@@ -182,6 +183,11 @@ function resolveConfig(
     } else {
       nextCount = DEFAULT_TTT_ROUNDS;
     }
+  } else if (nextGameType === "flags") {
+    // Fixed 100-question seeded pool (see FLAG_QUESTION_COUNT): the lobby's
+    // old 15–30 selector could be exhausted by the faster player. The pool
+    // size is not configurable; the timer ends the match.
+    nextCount = FLAG_QUESTION_COUNT;
   } else if (msg.questionCount !== undefined) {
     nextCount = clampQuestionCount(msg.questionCount, meta.question_count);
   } else if (meta.game_type === "ttt") {
@@ -579,16 +585,13 @@ export class DuelRoom extends DurableObject<Env> {
       return null;
     }
     // Lookahead rides along so the client can advance locally the instant
-    // it answers, with no server round-trip. Stored modes are finite, so
-    // chain the full remaining list; math/tug are endless (deterministic
-    // from meta.seed), so embed one level and the client generates the
-    // rest locally from the seed sent in room_state/game_starting.
+    // it answers, with no server round-trip. Only quiz chains the full
+    // remaining list (the client cannot derive AI questions). Math/tug are
+    // endless (deterministic from meta.seed) and flags come from a fixed
+    // seeded pool, so embed one level and the client derives the rest from
+    // seed + its own index locally.
     const nextQuestion = includeNext
-      ? this.buildQuestionPayload(
-          meta,
-          index + 1,
-          isStoredQuestionMode(meta.game_type),
-        )
+      ? this.buildQuestionPayload(meta, index + 1, meta.game_type === "quiz")
       : null;
     if (isStoredQuestionMode(meta.game_type)) {
       if (index >= meta.question_count) {
@@ -838,7 +841,9 @@ export class DuelRoom extends DurableObject<Env> {
         normalizeQuizTopic(input.quizTopic, DEFAULT_QUIZ_TOPIC),
         initialGameType === "ttt"
           ? clampTttRounds(input.questionCount, DEFAULT_TTT_ROUNDS)
-          : clampQuestionCount(input.questionCount, MIN_QUIZ_QUESTIONS),
+          : initialGameType === "flags"
+            ? FLAG_QUESTION_COUNT
+            : clampQuestionCount(input.questionCount, MIN_QUIZ_QUESTIONS),
         Date.now(),
       );
       await this.scheduleNextAlarm();
@@ -1320,7 +1325,7 @@ export class DuelRoom extends DurableObject<Env> {
       if (nextGameType === "flags") {
         // Flags questions are generated locally and deterministically from
         // the room seed — no external fetch and no generating_quiz broadcast.
-        const storedQuestions = generateFlagQuestions(nextCount, meta.seed);
+        const storedQuestions = generateFlagQuestions(FLAG_QUESTION_COUNT, meta.seed);
         const actualCount = this.persistQuestions(storedQuestions);
 
         this.ctx.storage.sql.exec(
@@ -1467,15 +1472,24 @@ export class DuelRoom extends DurableObject<Env> {
 
     await this.scheduleNextAlarm();
 
+    // Ship question 0 with game_starting (during the countdown) instead of
+    // only sending it from the countdown alarm, so both phones hold it before
+    // play begins — no "loading question" head start for the faster device.
+    // Re-read meta so rematch seed / just-updated question_count apply.
+    const updatedMeta = this.getRoomMeta() ?? meta;
+    const firstQuestion =
+      gameType === "ttt" ? null : this.buildQuestionPayload(updatedMeta, 0);
+
     this.broadcast({
       type: "game_starting",
       gameType,
       seed,
       quizTopic: meta.quiz_topic,
-      questionCount: meta.question_count,
+      questionCount: updatedMeta.question_count,
       rematchCount,
       startedAt,
       endsAt,
+      firstQuestion,
       serverTime: now,
     });
   }
@@ -1939,7 +1953,7 @@ export class DuelRoom extends DurableObject<Env> {
         // Flags rematch questions are generated locally from the next seed
         // — no external fetch and no generating_quiz broadcast.
         const storedQuestions = generateFlagQuestions(
-          meta.question_count,
+          FLAG_QUESTION_COUNT,
           nextSeed,
         );
         const actualCount = this.persistQuestions(storedQuestions);

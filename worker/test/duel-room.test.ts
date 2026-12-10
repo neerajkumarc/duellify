@@ -2,7 +2,7 @@ import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { generateFlagQuestions } from "../../shared/flags";
 import { generateQuestion, roomIdToSeed } from "../../shared/math";
-import type { DuelServerMessage } from "../../shared/protocol";
+import { FLAG_QUESTION_COUNT, type DuelServerMessage } from "../../shared/protocol";
 import { connectWs, createTestProfile, setupTestDb } from "./helpers";
 
 // Client-authoritative scoring: correctAnswer intentionally ships with the
@@ -147,8 +147,11 @@ describe("DuelRoom Durable Object", () => {
     await ws2.waitForType("room_state");
 
     ws1.send({ type: "start_game", gameType: "math" });
-    await ws1.waitForType("game_starting");
-    await ws2.waitForType("game_starting");
+    // Question 0 arrives with game_starting (pre-countdown), identical for both.
+    const start1 = await ws1.waitForType("game_starting");
+    const start2 = await ws2.waitForType("game_starting");
+    expect(start1.firstQuestion?.index).toBe(0);
+    expect(start2.firstQuestion?.expression).toBe(start1.firstQuestion?.expression);
 
     const stub = env.DUEL_ROOM.get(env.DUEL_ROOM.idFromName(roomId));
     expect(await runDurableObjectAlarm(stub)).toBe(true);
@@ -427,8 +430,8 @@ describe("DuelRoom Durable Object", () => {
 
     // The DO seeds flags generation from the room id, mirroring join/start.
     const seed = roomIdToSeed(roomId) || 1;
-    const flagQuestions = generateFlagQuestions(15, seed);
-    expect(flagQuestions).toHaveLength(15);
+    const flagQuestions = generateFlagQuestions(FLAG_QUESTION_COUNT, seed);
+    expect(flagQuestions).toHaveLength(FLAG_QUESTION_COUNT);
     for (const q of flagQuestions) {
       expect(q.expression.length).toBeGreaterThan(0);
       expect(q.options).toHaveLength(4);
@@ -462,8 +465,12 @@ describe("DuelRoom Durable Object", () => {
     });
 
     // No generating_quiz phase for flags: generation is synchronous/local.
-    await ws1.waitForType("game_starting");
-    await ws2.waitForType("game_starting");
+    // Question 0 ships with game_starting, before the countdown alarm.
+    const flagsStart1 = await ws1.waitForType("game_starting");
+    const flagsStart2 = await ws2.waitForType("game_starting");
+    expect(flagsStart1.firstQuestion?.expression).toBe(flagQuestions[0].expression);
+    // Both players walk the identical seeded sequence at their own pace.
+    expect(flagsStart2.firstQuestion?.expression).toBe(flagQuestions[0].expression);
 
     expect(await runDurableObjectAlarm(stub)).toBe(true);
 
@@ -489,7 +496,8 @@ describe("DuelRoom Durable Object", () => {
 
     const flagState1 = { score: 0, streak: 0 };
     const flagState2 = { score: 0, streak: 0 };
-    for (let i = 0; i < 15; i++) {
+    // Fixed 100-question pool (start_game asked for 15; the server deals 100).
+    for (let i = 0; i < FLAG_QUESTION_COUNT; i++) {
       const claim1 = claimFor(true, flagState1);
       flagState1.score = claim1.score;
       flagState1.streak = claim1.streak;

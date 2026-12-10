@@ -31,6 +31,7 @@ import { colors, layout, spacing , overlay } from "../../constants/theme";
 import { CTAButton, AnswerButton } from "../../components/ui/Button";
 import { getWinningLine } from "../../shared/tictactoe";
 import { generateQuestion } from "../../shared/math";
+import { generateFlagQuestions } from "../../shared/flags";
 
 const TUG_WIN_THRESHOLD = 5;
 
@@ -128,9 +129,8 @@ export default function DuelScreen() {
     // Client-authoritative scoring state (phone marks correctness locally).
     const [myStreak, setMyStreak] = useState<number>(0);
     const [lastScoreDelta, setLastScoreDelta] = useState<number | null>(null);
-    // Room seed: math/tug questions are deterministic from it, so the client
-    // generates future questions locally once embedded lookahead runs out.
-    const [seed, setSeed] = useState<number | null>(null);
+    // Room seed lives in seedRef (below): math/tug/flags questions are
+    // deterministic from it, so the client generates its own next question.
     const [currentQuestion, setCurrentQuestion] = useState<QuestionPayload | null>(null);
     const [tttSnapshot, setTttSnapshot] = useState<TttSnapshot | null>(null);
     const [tttPendingCell, setTttPendingCell] = useState<number | null>(null);
@@ -159,10 +159,66 @@ export default function DuelScreen() {
     const answeredQuestionRef = useRef<number | null>(null);
     const tttPendingRef = useRef<number | null>(null);
     const flashTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    // Question-sequence refs (read by WS handlers / timers without stale
+    // render closures). The sequence is per-player: seeded modes derive
+    // question N from (seed, N) locally, quiz reads the chain the server
+    // shipped with the first question. `currentIndexRef` is the highest
+    // index this phone has shown — server resyncs may never move it backward
+    // (that was the flip-to-previous-question bug).
+    const currentIndexRef = useRef<number>(-1);
+    const currentQuestionRef = useRef<QuestionPayload | null>(null);
+    const seedRef = useRef<number | null>(null);
+    const questionCountRef = useRef<number>(totalQuestions);
+    const storedQuestionsRef = useRef<Map<number, QuestionPayload>>(new Map());
+    const flagsCacheRef = useRef<{ key: string; list: QuestionPayload[] } | null>(null);
 
     profileIdRef.current = profileId;
     phaseRef.current = phase;
     activeGameTypeRef.current = activeGameType;
+
+    // Flatten a payload's nextQuestion chain (quiz) into the local store.
+    const storeQuestionChain = (q: QuestionPayload | null | undefined) => {
+        let cur: QuestionPayload | null | undefined = q;
+        while (cur) {
+            storedQuestionsRef.current.set(cur.index, cur);
+            cur = cur.nextQuestion;
+        }
+    };
+
+    // This phone's question at `index` from (seed, index) — identical for
+    // both players, advanced only when this player answers. Quiz has no
+    // seed derivation, so it reads the server-shipped chain.
+    const deriveQuestionAt = (index: number): QuestionPayload | null => {
+        const gameType = activeGameTypeRef.current;
+        if (gameType === "quiz") {
+            return storedQuestionsRef.current.get(index) ?? null;
+        }
+        const seed = seedRef.current;
+        if (seed === null || gameType === "ttt") return null;
+        if (gameType === "flags") {
+            const count = questionCountRef.current;
+            const key = `${seed}:${count}`;
+            if (flagsCacheRef.current?.key !== key) {
+                const list = generateFlagQuestions(count, seed).map((fq, i) => ({
+                    index: i,
+                    expression: fq.expression,
+                    options: fq.options,
+                    correctAnswer: fq.answer,
+                    nextQuestion: null,
+                }));
+                flagsCacheRef.current = { key, list };
+            }
+            return flagsCacheRef.current.list[index] ?? null;
+        }
+        const gq = generateQuestion(index, seed);
+        return {
+            index,
+            expression: gq.expression,
+            options: gq.options,
+            correctAnswer: gq.answer,
+            nextQuestion: null,
+        };
+    };
 
     // Animations
     const scorePopScale = useSharedValue(1);
@@ -223,11 +279,21 @@ export default function DuelScreen() {
         clientRef.current = client;
 
         const applyQuestion = (q: QuestionPayload) => {
-            if (flashTimeoutRef.current !== null) {
-                clearTimeout(flashTimeoutRef.current);
-                flashTimeoutRef.current = null;
-            }
+            storeQuestionChain(q);
+            // Monotonic: never move this phone backward or sideways onto a
+            // question it already answered/showing. Stale resyncs (room_state
+            // from a reconnect processed before our queued answer, the alarm
+            // re-sending question 0 after game_starting already carried it)
+            // are dropped instead of flipping the displayed question.
+            if (q.index < currentIndexRef.current) return;
+            if (q.index === currentIndexRef.current) return;
+            // Mid-flash (answer tapped, timeout pending): stash the chain
+            // above and let the pending timeout advance us — don't cut the
+            // green/red flash short.
+            if (flashTimeoutRef.current !== null) return;
             answeredQuestionRef.current = null;
+            currentIndexRef.current = q.index;
+            currentQuestionRef.current = q;
             setCurrentQuestion(q);
             setQuestionIndex(q.index);
             setSelectedOption(null);
@@ -239,13 +305,15 @@ export default function DuelScreen() {
 
             switch (msg.type) {
                 case "room_state": {
-                    setSeed(msg.seed);
+                    seedRef.current = msg.seed;
                     setActiveGameType(msg.gameType);
                     activeGameTypeRef.current = msg.gameType;
                     setQuizTopic(msg.quizTopic || "General Knowledge");
                     setTotalQuestions(
                         msg.gameType === "quiz" || msg.gameType === "flags" ? msg.questionCount || 15 : 999
                     );
+                    questionCountRef.current =
+                        msg.gameType === "quiz" || msg.gameType === "flags" ? msg.questionCount || 15 : 999;
                     setIsGeneratingRematch(msg.isGenerating);
 
                     if (msg.startedAt !== null) {
@@ -265,7 +333,12 @@ export default function DuelScreen() {
                         setMyStreak(me.streak);
                         setPullCount(me.pullCount);
                         setQuestionsAnswered(me.questionsAnswered);
-                        setQuestionIndex(me.questionIndex);
+                        // Server index can lag our locally-advanced index
+                        // (answer still in flight) — applyQuestion is
+                        // monotonic, so don't rewind the displayed index here.
+                        if (me.questionIndex >= currentIndexRef.current) {
+                            setQuestionIndex(me.questionIndex);
+                        }
                         setMyRematchState(me.rematchState);
                     }
 
@@ -340,7 +413,7 @@ export default function DuelScreen() {
                         flashTimeoutRef.current = null;
                     }
                     answeredQuestionRef.current = null;
-                    setSeed(msg.seed);
+                    seedRef.current = msg.seed;
                     setIsGeneratingRematch(false);
                     setActiveGameType(msg.gameType);
                     activeGameTypeRef.current = msg.gameType;
@@ -348,6 +421,13 @@ export default function DuelScreen() {
                     setTotalQuestions(
                         msg.gameType === "quiz" || msg.gameType === "flags" ? msg.questionCount || 15 : 999
                     );
+                    questionCountRef.current =
+                        msg.gameType === "quiz" || msg.gameType === "flags" ? msg.questionCount || 15 : 999;
+                    // Fresh sequence for this match (also covers rematch).
+                    currentIndexRef.current = -1;
+                    currentQuestionRef.current = null;
+                    storedQuestionsRef.current = new Map();
+                    flagsCacheRef.current = null;
 
                     setStartTimeState(msg.startedAt);
                     setEndsAtState(msg.endsAt);
@@ -362,7 +442,22 @@ export default function DuelScreen() {
                     setCorrectOption(null);
                     setMyStreak(0);
                     setLastScoreDelta(null);
-                    setCurrentQuestion(null);
+                    // Hold question 0 now (countdown screen still renders on
+                    // top) so play starts instantly for both phones. Quiz
+                    // uses the server-shipped chain; seeded modes derive
+                    // locally from the seed if it wasn't shipped.
+                    storeQuestionChain(msg.firstQuestion);
+                    const firstQ =
+                        msg.firstQuestion ??
+                        (msg.gameType === "math" || msg.gameType === "tug" || msg.gameType === "flags"
+                            ? deriveQuestionAt(0)
+                            : null);
+                    if (firstQ) {
+                        currentIndexRef.current = firstQ.index;
+                        currentQuestionRef.current = firstQ;
+                        setQuestionIndex(firstQ.index);
+                    }
+                    setCurrentQuestion(firstQ);
                     setTttSnapshot(null);
                     tttPendingRef.current = null;
                     setTttPendingCell(null);
@@ -654,31 +749,30 @@ export default function DuelScreen() {
 
             // Green/red flash painted instantly from the local correct
             // answer (no server wait), then advance after a short beat.
-            // Next question: embedded lookahead, or generated locally from
-            // the room seed (math/tug are endless deterministic streams;
-            // stored modes chain the full remaining list server-side).
+            // Next question is derived HERE from (seed, index) / the stored
+            // quiz chain at fire time — only this phone advances, exactly one
+            // index per answer, whatever the opponent or a resync is doing.
             setSelectedOption(selectedAnswer);
             setCorrectOption(currentQuestion.correctAnswer);
-            let next: QuestionPayload | null = currentQuestion.nextQuestion ?? null;
-            if (!next && seed !== null && (activeGameType === "math" || activeGameType === "tug")) {
-                const gq = generateQuestion(currentQuestion.index + 1, seed);
-                next = {
-                    index: currentQuestion.index + 1,
-                    expression: gq.expression,
-                    options: gq.options,
-                    correctAnswer: gq.answer,
-                    nextQuestion: null,
-                };
-            }
             if (flashTimeoutRef.current !== null) {
                 clearTimeout(flashTimeoutRef.current);
             }
+            const answeredIndex = currentQuestion.index;
             flashTimeoutRef.current = setTimeout(() => {
                 flashTimeoutRef.current = null;
                 answeredQuestionRef.current = null;
                 setSelectedOption(null);
                 setCorrectOption(null);
+                // A resync may have moved us past this question meanwhile.
+                if (currentIndexRef.current !== answeredIndex) return;
+                const next =
+                    deriveQuestionAt(answeredIndex + 1) ??
+                    currentQuestionRef.current?.nextQuestion ??
+                    null;
                 if (next) {
+                    storeQuestionChain(next);
+                    currentIndexRef.current = next.index;
+                    currentQuestionRef.current = next;
                     setCurrentQuestion(next);
                     setQuestionIndex(next.index);
                 } else {
@@ -686,7 +780,7 @@ export default function DuelScreen() {
                 }
             }, 300);
         },
-        [phase, timeLeft, currentQuestion, score, myStreak, pullCount, questionsAnswered, activeGameType, scorePopScale, seed]
+        [phase, timeLeft, currentQuestion, score, myStreak, pullCount, questionsAnswered, activeGameType, scorePopScale]
     );
 
     const handleTttCellPress = useCallback(
