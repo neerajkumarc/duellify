@@ -454,6 +454,7 @@ export class DuelRoomClient {
   private connecting = false;
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
   private clockOffsetMs = 0;
   private pendingQueue: DuelClientMessage[] = [];
   private lastJoinOptions: {
@@ -510,6 +511,7 @@ export class DuelRoomClient {
     this.connecting = false;
     this.pendingQueue = [];
     this.clearReconnectTimer();
+    this.clearPingTimer();
 
     const socket = this.ws;
     this.ws = null;
@@ -624,17 +626,37 @@ export class DuelRoomClient {
     this.send({ type: "rematch_decline" }, true);
   }
 
-  sendEmote(emoji: string): void {
-    // Not queued: an emote replayed after a reconnect is stale noise.
-    this.send({ type: "emote", emoji }, false);
-  }
-
   leaveGame(): void {
     this.send({ type: "leave_game" }, true);
   }
 
   subscribe(listener: (msg: DuelServerMessage) => void): () => void {
     return subscribeToSet(this.messageListeners, listener);
+  }
+
+  // Heartbeat: a killed/backgrounded app can leave a half-open socket that
+  // never fires close, so the room needs a liveness signal to forfeit
+  // against. Frozen timers on a backgrounded phone stop the pings, which
+  // is exactly the absence the server times out on.
+  private startPingTimer(socket: WebSocket): void {
+    this.clearPingTimer();
+    this.pingTimer = setInterval(() => {
+      if (this.ws === socket && socket.readyState === WebSocket.OPEN) {
+        socket.send(
+          JSON.stringify({
+            type: "ping",
+            clientTime: Date.now(),
+          } satisfies DuelClientMessage),
+        );
+      }
+    }, 10_000);
+  }
+
+  private clearPingTimer(): void {
+    if (this.pingTimer !== null) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
   }
 
   private clearReconnectTimer(): void {
@@ -698,6 +720,7 @@ export class DuelRoomClient {
         const isReconnect = this.reconnectAttempt > 0;
         this.connecting = false;
         this.reconnectAttempt = 0;
+        this.startPingTimer(socket);
 
         if (isReconnect && this.lastJoinOptions) {
           const hasQueuedJoin = this.pendingQueue.some((m) => m.type === "join");
@@ -747,6 +770,7 @@ export class DuelRoomClient {
           this.stopReconnect = true;
           return;
         }
+        this.clearPingTimer();
         this.scheduleReconnect();
       };
     } catch {

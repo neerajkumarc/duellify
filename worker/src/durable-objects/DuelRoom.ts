@@ -20,7 +20,6 @@ import {
 import {
   FLAG_QUESTION_COUNT,
   MODE_DURATION_MS,
-  isEmote,
   isGameType,
   type DuelClientMessage,
   type DuelPlayerSnapshot,
@@ -55,6 +54,12 @@ import { logEvent } from "../utils/log";
 const COUNTDOWN_MS = 3_000;
 const ANSWER_GRACE_MS = 250;
 const ABANDON_TIMEOUT_MS = 20_000;
+// Half-open sockets (killed/backgrounded app, vanished network) never fire
+// webSocketClose, so connected=1 would linger forever. Clients ping every
+// 10s (and every game message refreshes last_seen_at); a player silent for
+// longer than this is treated as disconnected as of their last message,
+// which is already past the abandon grace above.
+const STALE_TIMEOUT_MS = 45_000;
 const FINISHED_CLEANUP_MS = 5 * 60_000;
 const LOBBY_IDLE_TIMEOUT_MS = 15 * 60_000;
 const TUG_WIN_THRESHOLD = 5;
@@ -66,7 +71,6 @@ const DEFAULT_TTT_ROUNDS = 3;
 const DEFAULT_QUIZ_TOPIC = "General Knowledge";
 const REMATCH_SEED_PRIME = 7919;
 const SEED_MODULUS = 2147483647;
-const EMOTE_RATE_LIMIT_MS = 2_000;
 
 type AlarmKind = "start" | "abandon" | "timeout" | "cleanup";
 
@@ -102,6 +106,7 @@ type PlayerRow = {
   is_host: number;
   connected: number;
   disconnected_at: number | null;
+  last_seen_at: number;
   score: number;
   streak: number;
   pull_count: number;
@@ -110,7 +115,6 @@ type PlayerRow = {
   last_answer_at: number;
   tz_offset_minutes: number;
   rematch_state: string;
-  last_emote_at: number;
 };
 
 type QuizQuestionRow = {
@@ -358,8 +362,7 @@ export class DuelRoom extends DurableObject<Env> {
         question_index INTEGER NOT NULL,
         last_answer_at INTEGER NOT NULL,
         tz_offset_minutes INTEGER NOT NULL DEFAULT 0,
-        rematch_state TEXT NOT NULL DEFAULT 'none',
-        last_emote_at INTEGER NOT NULL DEFAULT 0
+        rematch_state TEXT NOT NULL DEFAULT 'none'
       );
 
       CREATE TABLE IF NOT EXISTS questions (
@@ -404,8 +407,8 @@ export class DuelRoom extends DurableObject<Env> {
     `);
     // Existing rooms predate these columns: CREATE TABLE IF NOT EXISTS does
     // not add them, so migrate guarded.
-    this.ensureColumn("players", "last_emote_at", "last_emote_at INTEGER NOT NULL DEFAULT 0");
     this.ensureColumn("room_meta", "ranked", "ranked INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("players", "last_seen_at", "last_seen_at INTEGER NOT NULL DEFAULT 0");
     this.schemaReady = true;
   }
 
@@ -1119,6 +1122,12 @@ export class DuelRoom extends DurableObject<Env> {
             kind: "abandon",
           });
         }
+        if (p.connected === 1 && p.last_seen_at > 0) {
+          candidates.push({
+            at: p.last_seen_at + STALE_TIMEOUT_MS,
+            kind: "abandon",
+          });
+        }
       }
     } else if (meta.phase === "playing") {
       if (meta.ends_at !== null) {
@@ -1128,6 +1137,12 @@ export class DuelRoom extends DurableObject<Env> {
         if (p.connected === 0 && p.disconnected_at !== null) {
           candidates.push({
             at: p.disconnected_at + ABANDON_TIMEOUT_MS,
+            kind: "abandon",
+          });
+        }
+        if (p.connected === 1 && p.last_seen_at > 0) {
+          candidates.push({
+            at: p.last_seen_at + STALE_TIMEOUT_MS,
             kind: "abandon",
           });
         }
@@ -1369,13 +1384,14 @@ export class DuelRoom extends DurableObject<Env> {
           `INSERT INTO players (
             profile_id, name, avatar_color, is_host, connected, disconnected_at,
             score, streak, pull_count, questions_answered, question_index,
-            last_answer_at, tz_offset_minutes, rematch_state
-          ) VALUES (?1, ?2, ?3, ?4, 1, NULL, 0, 0, 0, 0, 0, 0, ?5, 'none')`,
+            last_answer_at, tz_offset_minutes, rematch_state, last_seen_at
+          ) VALUES (?1, ?2, ?3, ?4, 1, NULL, 0, 0, 0, 0, 0, 0, ?5, 'none', ?6)`,
           profileId,
           name,
           avatarColor,
           isHost,
           tzOffset,
+          now,
         );
       } else {
         if (parsedTz !== undefined && Number.isFinite(parsedTz)) {
@@ -1385,12 +1401,14 @@ export class DuelRoom extends DurableObject<Env> {
                  disconnected_at = NULL,
                  name = ?1,
                  avatar_color = ?2,
-                 tz_offset_minutes = ?3
+                 tz_offset_minutes = ?3,
+                 last_seen_at = ?5
              WHERE profile_id = ?4`,
             name,
             avatarColor,
             clampTzOffsetMinutes(parsedTz),
             profileId,
+            now,
           );
         } else {
           this.ctx.storage.sql.exec(
@@ -1398,11 +1416,13 @@ export class DuelRoom extends DurableObject<Env> {
              SET connected = 1,
                  disconnected_at = NULL,
                  name = ?1,
-                 avatar_color = ?2
+                 avatar_color = ?2,
+                 last_seen_at = ?4
              WHERE profile_id = ?3`,
             name,
             avatarColor,
             profileId,
+            now,
           );
         }
       }
@@ -1464,6 +1484,14 @@ export class DuelRoom extends DurableObject<Env> {
     }
 
     if (parsed.type === "ping") {
+      const pingAttachment = ws.deserializeAttachment() as SocketAttachment | null;
+      if (pingAttachment?.profileId) {
+        this.ctx.storage.sql.exec(
+          "UPDATE players SET last_seen_at = ?1 WHERE profile_id = ?2",
+          Date.now(),
+          pingAttachment.profileId,
+        );
+      }
       this.send(ws, {
         type: "pong",
         clientTime: parsed.clientTime,
@@ -1477,6 +1505,13 @@ export class DuelRoom extends DurableObject<Env> {
       this.sendError(ws, "UNAUTHORIZED", "Missing socket identity");
       return;
     }
+    // Any authenticated message is liveness (matters for older clients that
+    // never ping): refresh before the handlers below await anything.
+    this.ctx.storage.sql.exec(
+      "UPDATE players SET last_seen_at = ?1 WHERE profile_id = ?2",
+      Date.now(),
+      attachment.profileId,
+    );
 
     if (parsed.type === "start_game") {
       await this.handleStartGame(ws, attachment.profileId, parsed);
@@ -1526,9 +1561,6 @@ export class DuelRoom extends DurableObject<Env> {
         case "rematch_decline":
           this.handleRematchDecline(ws, meta, player, now);
           break;
-        case "emote":
-          this.handleEmote(ws, player, parsed, now);
-          break;
         case "leave_game":
           await this.handleLeaveGame(ws, meta, player, now);
           break;
@@ -1540,33 +1572,6 @@ export class DuelRoom extends DurableObject<Env> {
             now,
           );
       }
-    });
-  }
-
-  private handleEmote(
-    ws: WebSocket,
-    player: PlayerRow,
-    msg: Extract<DuelClientMessage, { type: "emote" }>,
-    now: number,
-  ): void {
-    if (!isEmote(msg.emoji)) {
-      this.sendError(ws, "INVALID_EMOTE", "Unsupported emote", now);
-      return;
-    }
-    if (now - player.last_emote_at < EMOTE_RATE_LIMIT_MS) {
-      // Drop spam silently: an error per suppressed emote would itself spam.
-      return;
-    }
-    this.ctx.storage.sql.exec(
-      "UPDATE players SET last_emote_at = ?1 WHERE profile_id = ?2",
-      now,
-      player.profile_id,
-    );
-    this.broadcast({
-      type: "emote",
-      profileId: player.profile_id,
-      emoji: msg.emoji,
-      serverTime: now,
     });
   }
 
@@ -1710,11 +1715,14 @@ export class DuelRoom extends DurableObject<Env> {
         return false;
       }
       if (meta.phase !== "lobby") {
-        this.sendError(
+        // Duplicate/late start (double-tap, quick-match autoStart re-firing
+        // when the lobby screen re-enters, a queued start replayed after a
+        // reconnect): the match already started — or already finished — so
+        // resync the caller with current state instead of erroring a legit
+        // flow. No new match is started from here.
+        this.send(
           ws,
-          "INVALID_PHASE",
-          "Game can only be started from lobby",
-          now,
+          this.buildRoomStateMessage(meta, this.getPlayers(), player, now),
         );
         return false;
       }
@@ -1723,11 +1731,12 @@ export class DuelRoom extends DurableObject<Env> {
         return false;
       }
       if (meta.is_generating === 1) {
-        this.sendError(
+        // Duplicate start while quiz generation from the first start is
+        // still running: resync (room_state carries isGenerating) rather
+        // than erroring — the in-flight generation will start the match.
+        this.send(
           ws,
-          "GENERATING_QUIZ",
-          "Quiz generation already in progress",
-          now,
+          this.buildRoomStateMessage(meta, this.getPlayers(), player, now),
         );
         return false;
       }
@@ -3424,6 +3433,35 @@ export class DuelRoom extends DurableObject<Env> {
     });
   }
 
+  // A player whose socket is still open server-side but who has gone
+  // silent past STALE_TIMEOUT_MS (killed/backgrounded app, vanished
+  // network — no close frame ever arrives) counts as disconnected as of
+  // their last message, which findAbandoned then forfeits immediately.
+  private expireStalePlayers(now: number): void {
+    for (const p of this.getPlayers()) {
+      if (
+        p.connected !== 1 ||
+        p.last_seen_at <= 0 ||
+        now - p.last_seen_at < STALE_TIMEOUT_MS
+      ) {
+        continue;
+      }
+      this.ctx.storage.sql.exec(
+        "UPDATE players SET connected = 0, disconnected_at = ?1 WHERE profile_id = ?2",
+        p.last_seen_at,
+        p.profile_id,
+      );
+      this.broadcast({
+        type: "player_presence",
+        profileId: p.profile_id,
+        connected: false,
+        disconnectedAt: p.last_seen_at,
+        players: this.getPlayers().map((row) => this.toPlayerSnapshot(row)),
+        serverTime: now,
+      });
+    }
+  }
+
   private findAbandoned(
     players: PlayerRow[],
     effectiveNow: number,
@@ -3449,6 +3487,7 @@ export class DuelRoom extends DurableObject<Env> {
         meta.next_alarm_at !== null ? Math.max(now, meta.next_alarm_at) : now;
 
       if (meta.phase === "countdown") {
+        this.expireStalePlayers(now);
         const players = this.getPlayers();
         if (this.findAbandoned(players, effectiveNow)) {
           const connectedPlayer = players.find((p) => p.connected === 1);
@@ -3539,6 +3578,7 @@ export class DuelRoom extends DurableObject<Env> {
       }
 
       if (meta.phase === "playing") {
+        this.expireStalePlayers(now);
         const players = this.getPlayers();
         if (this.findAbandoned(players, effectiveNow)) {
           const connectedPlayer = players.find((p) => p.connected === 1);

@@ -31,6 +31,7 @@ import {
     type DuelPlayerSnapshot,
     type DuelServerMessage,
     type GameType,
+    type RoomPhase,
 } from "@/lib/realtime";
 import { isGameType } from "../../shared/protocol";
 import { colors, layout, spacing } from "../../constants/theme";
@@ -74,6 +75,8 @@ export default function LobbyScreen() {
     const hasEditedConfigRef = useRef(false);
     const hasAutoStartedRef = useRef(false);
     const effectiveIsHostRef = useRef(paramIsHost);
+    const roomPhaseRef = useRef<RoomPhase | null>(null);
+    const startSentRef = useRef(false);
 
     useEffect(() => {
         let cancelled = false;
@@ -165,6 +168,10 @@ export default function LobbyScreen() {
         const unsubscribe = client.subscribe((msg: DuelServerMessage) => {
             switch (msg.type) {
                 case "room_state": {
+                    roomPhaseRef.current = msg.phase;
+                    // Still in lobby per the server: a start sent before a
+                    // drop/reconnect never landed, so allow retrying it.
+                    if (msg.phase === "lobby") startSentRef.current = false;
                     setPlayers(msg.players);
                     setActiveGameType(msg.gameType);
                     setActiveTopic(msg.quizTopic || "General Knowledge");
@@ -234,6 +241,7 @@ export default function LobbyScreen() {
                 }
                 case "error": {
                     setIsGenerating(false);
+                    startSentRef.current = false;
                     if (msg.code === "UNAUTHORIZED") {
                         router.replace({
                             pathname: "/",
@@ -241,6 +249,11 @@ export default function LobbyScreen() {
                         });
                     } else if (msg.code === "ROOM_FULL") {
                         setRoomError(msg.message || "This room already has 2 players.");
+                    } else if (msg.code === "INVALID_PHASE") {
+                        // Server already left lobby (duplicate/late start, or a
+                        // config sync racing the start): resync room_state —
+                        // which navigates to the duel — instead of alerting.
+                        client.join({ gameType: initialParamGameType });
                     } else {
                         alert(msg.message || "Could not start match. Please try again.");
                     }
@@ -269,6 +282,11 @@ export default function LobbyScreen() {
 
         return () => {
             unsubscribe();
+            // Same reason as the duel screen: browser/hardware back unmounts
+            // through here without the explicit leave button.
+            if (!navigatingToDuelRef.current) {
+                client.leaveGame();
+            }
             client.disconnect();
             if (clientRef.current === client) {
                 clientRef.current = null;
@@ -310,6 +328,19 @@ export default function LobbyScreen() {
         return () => clearTimeout(timer);
     }, [topicInput, questionCount, effectiveIsHost, activeGameType]);
 
+    // Web tab close: tell the room immediately (real teardown only, not a
+    // bfcache freeze) instead of relying on the socket close alone.
+    useEffect(() => {
+        if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+        const onPageHide = (event: Event) => {
+            if (!(event as { persisted?: boolean }).persisted) {
+                clientRef.current?.leaveGame();
+            }
+        };
+        window.addEventListener("pagehide", onPageHide);
+        return () => window.removeEventListener("pagehide", onPageHide);
+    }, []);
+
     // Pulse animation for waiting
     const pulseScale = useSharedValue(1);
     useEffect(() => {
@@ -344,6 +375,12 @@ export default function LobbyScreen() {
 
     const handleStartGame = useCallback(() => {
         if (!userName || !clientRef.current) return;
+        // Idempotent start: ignore double-taps and any autoStart/manual
+        // overlap, and never (re)send once the server has left lobby
+        // (stale lobby UI after the match started or finished).
+        if (startSentRef.current) return;
+        if (roomPhaseRef.current !== null && roomPhaseRef.current !== "lobby") return;
+        startSentRef.current = true;
 
         const resolvedTopic = topicInput.trim() || "General Knowledge";
         if (activeGameType === "quiz") {

@@ -91,7 +91,6 @@ const SOUNDS = {
     { freq: 300, duration: 110, type: 'sine' },
     { freq: 200, duration: 110, type: 'sine' },
   ],
-  'emote.wav': [{ freq: 700, duration: 80, type: 'sine' }],
   'matched.wav': [
     { freq: 600, duration: 100, type: 'sine' },
     { freq: 900, duration: 100, type: 'sine' },

@@ -770,57 +770,6 @@ describe("DuelRoom Durable Object", () => {
     ws2.close();
   });
 
-  it("relays allowlisted emotes to both players, rejects invalid ones, and rate-limits spam", async () => {
-    const roomId = "EMOTE123";
-    const p1 = await createTestProfile("EmoteHost");
-    const p2 = await createTestProfile("EmoteGuest");
-
-    const ws1 = await connectWs<DuelServerMessage>(`/ws/room/${roomId}`, p1.token);
-    await ws1.waitForType("room_state");
-    const ws2 = await connectWs<DuelServerMessage>(`/ws/room/${roomId}`, p2.token);
-    await ws2.waitForType("room_state");
-
-    ws1.send({ type: "emote", emoji: "🔥" });
-    const [e1, e2] = await Promise.all([
-      ws1.waitForType("emote"),
-      ws2.waitForType("emote"),
-    ]);
-    expect(e1.profileId).toBe(p1.profile.id);
-    expect(e1.emoji).toBe("🔥");
-    expect(e2.emoji).toBe("🔥");
-
-    ws1.send({ type: "emote", emoji: "<script>" });
-    const err = await ws1.waitForType("error");
-    expect(err.code).toBe("INVALID_EMOTE");
-
-    // Park the rate-limit clock far ahead, then prove a second emote inside
-    // the window is dropped: the ping's pong guarantees the emote was handled.
-    const stub = env.DUEL_ROOM.get(env.DUEL_ROOM.idFromName(roomId));
-    const pinned = 9_999_999_999_999;
-    await runInDurableObject(stub, async (_instance, state) => {
-      state.storage.sql.exec(
-        "UPDATE players SET last_emote_at = ?1 WHERE profile_id = ?2",
-        pinned,
-        p1.profile.id
-      );
-    });
-    ws1.send({ type: "emote", emoji: "😂" });
-    ws1.send({ type: "ping" });
-    await ws1.waitForType("pong");
-    await runInDurableObject(stub, async (_instance, state) => {
-      const row = state.storage.sql
-        .exec<{ last_emote_at: number }>(
-          "SELECT last_emote_at FROM players WHERE profile_id = ?1",
-          p1.profile.id
-        )
-        .toArray()[0];
-      expect(row.last_emote_at).toBe(pinned);
-    });
-
-    ws1.close();
-    ws2.close();
-  });
-
   it("restores state on mid-match reconnect, awards forfeit after >20s disconnect, persists D1 idempotently, and supports rematch", async () => {
     const roomId = "RECON123";
     const p1 = await createTestProfile("ReconHost");
@@ -957,6 +906,58 @@ describe("DuelRoom Durable Object", () => {
     const rematchStart2 = await ws2.waitForType("game_starting");
     expect(rematchStart1.rematchCount).toBe(1);
     expect(rematchStart2.rematchCount).toBe(1);
+
+    ws1.close();
+    ws2.close();
+  });
+
+  it("treats duplicate/late start_game as a resync, never an INVALID_PHASE error", async () => {
+    const roomId = "DUPSTART";
+    const p1 = await createTestProfile("DupHost");
+    const p2 = await createTestProfile("DupGuest");
+
+    const ws1 = await connectWs<DuelServerMessage>(`/ws/room/${roomId}`, p1.token);
+    const ws2 = await connectWs<DuelServerMessage>(`/ws/room/${roomId}`, p2.token);
+    await ws1.waitForType("room_state");
+    await ws2.waitForType("room_state");
+
+    const expectNoErrorThroughPong = async (
+      ws: typeof ws1,
+    ): Promise<void> => {
+      ws.send({ type: "ping" });
+      await ws.waitForType("pong");
+      expect(ws.drain().filter((m) => m.type === "error")).toEqual([]);
+    };
+
+    // Legit start, then an immediate duplicate (double-tap / autoStart race).
+    ws1.send({ type: "start_game", gameType: "math" });
+    await ws1.waitForType("game_starting");
+    await ws2.waitForType("game_starting");
+
+    ws1.send({ type: "start_game", gameType: "math" });
+    const resyncCountdown = await ws1.waitForType("room_state");
+    expect(resyncCountdown.phase).toBe("countdown");
+    await expectNoErrorThroughPong(ws1);
+
+    // Finish the match, then a late duplicate start must resync the finished
+    // state instead of erroring over the finished screen.
+    const stub = env.DUEL_ROOM.get(env.DUEL_ROOM.idFromName(roomId));
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE room_meta SET ends_at = ?1 WHERE id = 1",
+        Date.now() - 1000,
+      );
+    });
+    // First alarm flips countdown -> playing; the timeout it then schedules
+    // at the already-past ends_at may fire as part of that same run.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await runDurableObjectAlarm(stub);
+    await ws1.waitForType("match_end");
+
+    ws1.send({ type: "start_game", gameType: "math" });
+    const resyncFinished = await ws1.waitForType("room_state");
+    expect(resyncFinished.phase).toBe("finished");
+    await expectNoErrorThroughPong(ws1);
 
     ws1.close();
     ws2.close();

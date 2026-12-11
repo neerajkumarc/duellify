@@ -13,7 +13,7 @@ import "react-native-reanimated";
 import { View, Platform, StyleSheet } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import { colors, spacing } from "../constants/theme";
-import { loadSoundPreference } from "../lib/sounds";
+import { loadSoundPreference, preloadSounds } from "../lib/sounds";
 
 const customDark = {
   ...DarkTheme,
@@ -41,6 +41,9 @@ export default function RootLayout() {
 
   useEffect(() => {
     void loadSoundPreference();
+    // Create (and start loading) all SFX players now, so no sound pays its
+    // load cost at the moment it's first triggered during a duel.
+    preloadSounds();
   }, []);
 
   useEffect(() => {

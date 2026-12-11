@@ -99,6 +99,51 @@ describe("explicit leave_game", () => {
     ws2.close();
   });
 
+  it("forfeits during countdown when a player's socket drops abruptly (no leave_game)", async () => {
+    const roomId = "LEAVEDROP";
+    const p1 = await createTestProfile("DropHost");
+    const p2 = await createTestProfile("DropGuest");
+
+    const ws1 = await connectWs<DuelServerMessage>(
+      `/ws/room/${roomId}`,
+      p1.token,
+    );
+    await ws1.waitForType("room_state");
+
+    const ws2 = await connectWs<DuelServerMessage>(
+      `/ws/room/${roomId}`,
+      p2.token,
+    );
+    await ws2.waitForType("room_state");
+
+    ws1.send({ type: "start_game", gameType: "math" });
+    await ws1.waitForType("game_starting");
+    await ws2.waitForType("game_starting");
+
+    // Still in countdown (start alarm not run): P1's tab dies — plain socket
+    // close, no leave_game. Server must mark disconnected and, once the
+    // abandon alarm fires, forfeit P1 so P2 is not stuck on the countdown.
+    ws1.close();
+    const presence = await ws2.waitForMessage(
+      (m) =>
+        m.type === "player_presence" &&
+        m.profileId === p1.profile.id &&
+        m.connected === false,
+    );
+    expect(presence.type).toBe("player_presence");
+
+    const stub = env.DUEL_ROOM.get(env.DUEL_ROOM.idFromName(roomId));
+    // First alarm run is the countdown->playing flip (due before the abandon
+    // deadline); the second surfaces the abandon candidate and forfeits.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const end2 = await ws2.waitForType("match_end");
+    expect(end2.reason).toBe("forfeit");
+    expect(end2.winnerId).toBe(p2.profile.id);
+
+    ws2.close();
+  });
+
   it("marks the leaver disconnected in lobby without ending the match", async () => {
     const roomId = "LEAVELOB";
     const p1 = await createTestProfile("LobbyHost");

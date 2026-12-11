@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef } from "react";
-import { View, Text, StyleSheet, Modal, ScrollView, ActivityIndicator, TouchableOpacity, useWindowDimensions } from "react-native";
+import { View, Text, StyleSheet, Modal, ScrollView, ActivityIndicator, TouchableOpacity, useWindowDimensions, Platform, BackHandler } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Animated, {
@@ -36,7 +36,7 @@ import { Confetti } from "../../components/ui/Confetti";
 import { getWinningLine } from "../../shared/tictactoe";
 import { generateQuestion } from "../../shared/math";
 import { generateFlagQuestions } from "../../shared/flags";
-import { EMOTE_ALLOWLIST, isGameType } from "../../shared/protocol";
+import { isGameType } from "../../shared/protocol";
 import { computeAnswerOutcome, matchesOption } from "../../shared/scoring";
 import {
     applySudokuMove,
@@ -65,26 +65,6 @@ interface MatchResultState {
     tied: boolean;
     reason: MatchEndReason;
     finalScores: Record<string, FinalPlayerScore>;
-}
-
-function EmoteBubble({ emoji, mine }: { emoji: string; mine: boolean }) {
-    return (
-        <Animated.View entering={ZoomIn.duration(300).springify()} exiting={FadeOut.duration(200)}>
-            <Animated.View
-                entering={FadeInUp.duration(300)}
-                style={{
-                    backgroundColor: mine ? colors.green : colors.purple,
-                    borderWidth: 2,
-                    borderColor: colors.black,
-                    borderRadius: 20,
-                    paddingHorizontal: spacing.sm,
-                    paddingVertical: 4,
-                }}
-            >
-                <Text style={{ fontSize: 64 }}>{emoji}</Text>
-            </Animated.View>
-        </Animated.View>
-    );
 }
 
 export default function DuelScreen() {
@@ -188,8 +168,6 @@ export default function DuelScreen() {
     const [oppRematchState, setOppRematchState] = useState<RematchState>("none");
     const [isGeneratingRematch, setIsGeneratingRematch] = useState<boolean>(false);
     const [matchResult, setMatchResult] = useState<MatchResultState | null>(null);
-    const [emoteBubbles, setEmoteBubbles] = useState<{ id: string; emoji: string; mine: boolean }[]>([]);
-    const [emoteCooldown, setEmoteCooldown] = useState(false);
     const [soundMuted, setSoundMutedState] = useState(isSoundMuted());
     const [roomError, setRoomError] = useState<string | null>(null);
     const [showLeaveConfirm, setShowLeaveConfirm] = useState<boolean>(false);
@@ -241,29 +219,6 @@ export default function DuelScreen() {
     // before the server echo arrives, so a late lower-version score_update /
     // room_state can never roll the shown score back (then forward again).
     const scoreVersionRef = useRef<Map<string, number>>(new Map());
-    const lastSelfEmoteAtRef = useRef(0);
-    const emoteCooldownTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-    // Emotes paint optimistically for the sender (instant, no WS round-trip)
-    // and from the server echo for the opponent; anchors follow the sender's
-    // side of the header. 1.8s lifetime keeps the stack short.
-    const showEmoteBubble = useCallback((emoji: string, mine: boolean) => {
-        const id = `${Date.now()}-${Math.random()}`;
-        setEmoteBubbles((prev) => [...prev.slice(-5), { id, emoji, mine }]);
-        setTimeout(() => {
-            setEmoteBubbles((prev) => prev.filter((b) => b.id !== id));
-        }, 1800);
-    }, []);
-
-    const handleEmotePress = (emoji: string) => {
-        if (emoteCooldown || !profileId) return;
-        lastSelfEmoteAtRef.current = Date.now();
-        setEmoteCooldown(true);
-        showEmoteBubble(emoji, true);
-        clientRef.current?.sendEmote(emoji);
-        if (emoteCooldownTimerRef.current) clearTimeout(emoteCooldownTimerRef.current);
-        emoteCooldownTimerRef.current = setTimeout(() => setEmoteCooldown(false), 2000);
-    };
 
     const shouldApplyScore = (
         profileId: string | null | undefined,
@@ -759,6 +714,12 @@ export default function DuelScreen() {
                         setPhase("countdown");
                     } else if (msg.phase === "playing") {
                         setPhase("playing");
+                    } else if (msg.phase === "lobby") {
+                        // Reconnected to a room that was cleaned up and
+                        // recreated (or deep-linked before any start): there
+                        // is no match to rejoin — don't sit in a ghost game.
+                        setMatchResult(null);
+                        router.replace("/");
                     }
                     break;
                 }
@@ -968,17 +929,6 @@ export default function DuelScreen() {
                     break;
                 }
 
-                case "emote": {
-                    const mine = msg.profileId === myId;
-                    // The sender already painted its optimistic bubble.
-                    if (mine && Date.now() - lastSelfEmoteAtRef.current < 1500) {
-                        break;
-                    }
-                    playSound("emote");
-                    showEmoteBubble(msg.emoji, mine);
-                    break;
-                }
-
                 case "match_end": {
                     if (flashTimeoutRef.current !== null) {
                         clearTimeout(flashTimeoutRef.current);
@@ -1069,6 +1019,11 @@ export default function DuelScreen() {
                         setUnblockHint(null);
                         // Sudoku selection deliberately survives errors/echoes:
                         // a rejected or duplicate tap must not lose focus.
+                    } else if (msg.code === "INVALID_PHASE") {
+                        // Benign race (e.g. rematch double-tap landing after the
+                        // server already transitioned): resync from room_state
+                        // instead of alerting over a legit flow.
+                        client.join({ gameType: initialGameType });
                     } else if (msg.code === "UNAUTHORIZED") {
                         router.replace("/");
                     } else if (msg.code === "ROOM_FULL") {
@@ -1113,6 +1068,11 @@ export default function DuelScreen() {
                 unblockHintTimeoutRef.current = null;
             }
             unsubscribe();
+            // Send the explicit leave before teardown: back navigation,
+            // hardware-back pop and tab close all unmount through here, and
+            // a bare socket close would leave the opponent waiting out the
+            // server's abandon grace instead of an instant forfeit.
+            client.leaveGame();
             client.disconnect();
             if (clientRef.current === client) {
                 clientRef.current = null;
@@ -1128,7 +1088,6 @@ export default function DuelScreen() {
         paramQuestionCount,
         paramIsHost,
         scorePopScale,
-        showEmoteBubble,
         router,
         clearSudokuTransient,
         mergeSudokuServerState,
@@ -1169,6 +1128,36 @@ export default function DuelScreen() {
         const interval = setInterval(tick, 100);
         return () => clearInterval(interval);
     }, [phase, startTimeState, endsAtState]);
+
+    // Android hardware back: route through the same confirm as the leave
+    // pill instead of popping the route (which unmounted straight into a
+    // socket close and left the opponent to the abandon timeout). In the
+    // finished phase there is no confirm modal, so let back pop normally.
+    useEffect(() => {
+        if (Platform.OS !== "android") return;
+        const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+            if (phaseRef.current === "finished") return false;
+            setShowLeaveConfirm(!showLeaveConfirm);
+            return true;
+        });
+        return () => subscription.remove();
+    }, [showLeaveConfirm]);
+
+    // Web tab/window close: pagehide fires before the socket dies; a
+    // bfcache freeze (persisted) is just a tab switch, so leave only on a
+    // real page teardown.
+    useEffect(() => {
+        if (typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+        const onPageHide = (event: Event) => {
+            if (!(event as { persisted?: boolean }).persisted) {
+                if (phaseRef.current !== "finished") {
+                    clientRef.current?.leaveGame();
+                }
+            }
+        };
+        window.addEventListener("pagehide", onPageHide);
+        return () => window.removeEventListener("pagehide", onPageHide);
+    }, []);
 
     // Tug of War net rope position from local player's perspective
     const opponentPullCount = opponent?.pullCount ?? lastOpponentPullCount ?? 0;
@@ -2178,31 +2167,6 @@ export default function DuelScreen() {
                             </Text>
                         </View>
 
-                        {/* Emote overlay: absolute over the points row (anchored
-                            by sender side) so bubbles never push the question down. */}
-                        <View
-                            pointerEvents="none"
-                            style={{
-                                position: "absolute",
-                                left: 0,
-                                right: 0,
-                                top: -16,
-                                flexDirection: "row",
-                                justifyContent: "space-between",
-                                zIndex: 10,
-                            }}
-                        >
-                            <View style={{ flex: 1, alignItems: "flex-start", gap: spacing.xs }}>
-                                {emoteBubbles.filter((b) => b.mine).map((bubble) => (
-                                    <EmoteBubble key={bubble.id} emoji={bubble.emoji} mine />
-                                ))}
-                            </View>
-                            <View style={{ flex: 1, alignItems: "flex-end", gap: spacing.xs }}>
-                                {emoteBubbles.filter((b) => !b.mine).map((bubble) => (
-                                    <EmoteBubble key={bubble.id} emoji={bubble.emoji} mine={false} />
-                                ))}
-                            </View>
-                        </View>
                     </View>
 
                     {/* Names Row (Fully Visible, Wraps to 2 lines instead of truncating) */}
@@ -2239,36 +2203,6 @@ export default function DuelScreen() {
                         </View>
                     </View>
 
-                    {/* Emote bar: the only in-duel chat, a fixed allowlist.
-                        Dimmed during the 2s server rate-limit window so a press
-                        is never silently swallowed. */}
-                    <View
-                        style={{
-                            flexDirection: "row",
-                            justifyContent: "center",
-                            gap: spacing.xs,
-                            marginTop: spacing.sm,
-                            opacity: emoteCooldown ? 0.4 : 1,
-                        }}
-                    >
-                        {EMOTE_ALLOWLIST.map((emoji) => (
-                            <TouchableOpacity
-                                key={emoji}
-                                onPress={() => handleEmotePress(emoji)}
-                                disabled={emoteCooldown}
-                                style={{
-                                    backgroundColor: colors.white,
-                                    borderWidth: 2,
-                                    borderColor: colors.black,
-                                    borderRadius: 14,
-                                    paddingHorizontal: 6,
-                                    paddingVertical: 2,
-                                }}
-                            >
-                                <Text style={{ fontSize: 16 }}>{emoji}</Text>
-                            </TouchableOpacity>
-                        ))}
-                    </View>
                 </View>
 
                 {/* Tug of War Visual Rope Component */}

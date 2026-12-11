@@ -7,14 +7,6 @@ export function isGameType(value: unknown): value is GameType {
   return typeof value === "string" && (GAME_TYPES as readonly string[]).includes(value);
 }
 
-// Emotes are the only in-duel chat: a fixed allowlist keeps the server from
-// relaying arbitrary content and the UI from needing a text renderer.
-export const EMOTE_ALLOWLIST = ["😂", "😱", "🔥", "👏", "😭", "💀"] as const;
-export type Emote = (typeof EMOTE_ALLOWLIST)[number];
-
-export function isEmote(value: unknown): value is Emote {
-  return typeof value === "string" && (EMOTE_ALLOWLIST as readonly string[]).includes(value);
-}
 export type RoomPhase = "lobby" | "countdown" | "playing" | "finished";
 export type PresenceStatus = "idle" | "in-lobby" | "in-game";
 export type RematchState = "none" | "requested" | "declined";
@@ -203,10 +195,6 @@ export type DuelClientMessage =
       type: "rematch_decline";
     }
   | {
-      type: "emote";
-      emoji: string;
-    }
-  | {
       type: "leave_game";
     }
   | {
@@ -331,12 +319,6 @@ export type DuelServerMessage =
       type: "error";
       code: string;
       message: string;
-      serverTime: number;
-    }
-  | {
-      type: "emote";
-      profileId: string;
-      emoji: string;
       serverTime: number;
     }
   | {
