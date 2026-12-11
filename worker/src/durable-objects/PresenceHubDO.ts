@@ -1,10 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
-import type {
-  GameType,
-  OnlinePlayerSummary,
-  PresenceClientMessage,
-  PresenceServerMessage,
-  PresenceStatus,
+import {
+  isGameType,
+  type GameType,
+  type OnlinePlayerSummary,
+  type PresenceClientMessage,
+  type PresenceServerMessage,
+  type PresenceStatus,
 } from "../../../shared/protocol";
 import type { Env } from "../env";
 import { errorResponse, generateRoomCode } from "../utils/http";
@@ -40,10 +41,6 @@ const CHALLENGE_TTL_MS = 120_000;
 
 function isPresenceStatus(value: unknown): value is PresenceStatus {
   return value === "idle" || value === "in-lobby" || value === "in-game";
-}
-
-function isGameType(value: unknown): value is GameType {
-  return value === "math" || value === "tug" || value === "quiz" || value === "flags" || value === "ttt";
 }
 
 export class PresenceHubDO extends DurableObject<Env> {
@@ -582,12 +579,8 @@ export class PresenceHubDO extends DurableObject<Env> {
       }
 
       case "quick_match_join": {
-        if (msg.gameType !== "math" && msg.gameType !== "tug") {
-          this.sendError(
-            ws,
-            "INVALID_GAME_TYPE",
-            "Quick match supports 'math' or 'tug'",
-          );
+        if (!isGameType(msg.gameType)) {
+          this.sendError(ws, "INVALID_GAME_TYPE", "Invalid game type");
           return;
         }
 
@@ -700,6 +693,7 @@ export class PresenceHubDO extends DurableObject<Env> {
           roomId: result.roomId,
           hostProfileId: result.hostId,
           gameType: result.gameType,
+          ranked: true,
         });
 
         this.sendToProfile(result.hostId, {

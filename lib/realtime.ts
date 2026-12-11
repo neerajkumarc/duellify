@@ -23,6 +23,7 @@ export type {
   QuestionPayload,
   RematchState,
   RoomPhase,
+  SudokuState,
   TttSnapshot,
 } from "../shared/protocol";
 
@@ -165,7 +166,7 @@ class PresenceClient {
     this.send({ type: "challenge_cancel", ...params });
   }
 
-  joinQuickMatch(gameType: "math" | "tug"): void {
+  joinQuickMatch(gameType: GameType): void {
     this.send({ type: "quick_match_join", gameType });
   }
 
@@ -572,29 +573,11 @@ export class DuelRoomClient {
     );
   }
 
-  submitAnswer(
-    questionIndex: number,
-    selectedOption: number | string,
-    claim: {
-      correct: boolean;
-      score: number;
-      streak: number;
-      pullCount: number;
-      questionsAnswered: number;
-    },
-  ): void {
-    // The phone already marked correctness locally; this relays the claimed
-    // totals to the server/opponent. Queued while (re)connecting instead of
-    // silently dropped, so a tap during a socket hiccup still lands.
-    this.send(
-      {
-        type: "answer",
-        questionIndex,
-        selectedOption,
-        ...claim,
-      },
-      true,
-    );
+  submitAnswer(questionIndex: number, selectedOption: number | string): void {
+    // The DuelRoom recomputes the totals; the phone only reports which
+    // option was tapped. Queued while (re)connecting instead of silently
+    // dropped, so a tap during a socket hiccup still lands.
+    this.send({ type: "answer", questionIndex, selectedOption }, true);
   }
 
   tttMove(cellIndex: number): void {
@@ -603,6 +586,10 @@ export class DuelRoomClient {
 
   tttNextRound(round: number): void {
     this.send({ type: "ttt_next_round", round }, true);
+  }
+
+  sudokuMove(puzzleIndex: number, cellIndex: number, value: number): void {
+    this.send({ type: "sudoku_move", puzzleIndex, cellIndex, value }, true);
   }
 
   requestRematch(tzOffsetMinutes?: number): void {
@@ -617,6 +604,11 @@ export class DuelRoomClient {
 
   declineRematch(): void {
     this.send({ type: "rematch_decline" }, true);
+  }
+
+  sendEmote(emoji: string): void {
+    // Not queued: an emote replayed after a reconnect is stale noise.
+    this.send({ type: "emote", emoji }, false);
   }
 
   leaveGame(): void {

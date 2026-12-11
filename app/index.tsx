@@ -7,7 +7,7 @@ import {
   useWindowDimensions,
   Image,
 } from "react-native";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter, useFocusEffect } from "expo-router";
 import { useCameraPermissions } from "expo-camera";
 import Animated, {
   FadeIn,
@@ -45,6 +45,7 @@ import {
   type PresenceServerMessage,
 } from "@/lib/realtime";
 import { generateRandomUsername } from "@/lib/username";
+import { playSound } from "@/lib/sounds";
 import { colors, spacing , overlay } from "../constants/theme";
 import { CTAButton } from "../components/ui/Button";
 
@@ -95,7 +96,7 @@ export default function HomeScreen() {
   const [showScanner, setShowScanner] = useState(false);
   const [scanned, setScanned] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
-  const [selectedGame, setSelectedGame] = useState<"math" | "tug" | "quiz" | "flags" | "ttt">("math");
+  const [selectedGame, setSelectedGame] = useState<GameType>("math");
 
   // Game challenge contextual states
   const [cameFromGameSelection, setCameFromGameSelection] = useState(false);
@@ -120,6 +121,7 @@ export default function HomeScreen() {
   const [incomingRequests, setIncomingRequests] = useState<FriendshipEntry[]>([]);
   const [outgoingRequests, setOutgoingRequests] = useState<FriendshipEntry[]>([]);
   const [lbEntries, setLbEntries] = useState<Profile[]>([]);
+  const [lbGameType, setLbGameType] = useState<GameType | null>(null);
   const [lbHasMore, setLbHasMore] = useState(false);
   const [lbLoading, setLbLoading] = useState(false);
   const [lbLoadingMore, setLbLoadingMore] = useState(false);
@@ -353,12 +355,33 @@ export default function HomeScreen() {
     };
   }, [debouncedSearchQuery, profileId]);
 
+  // Refresh identity on return from stack screens (e.g. after editing your
+  // name/avatar on your profile page) so the home header never goes stale.
+  useFocusEffect(
+    useCallback(() => {
+      if (!profileId) return;
+      let cancelled = false;
+      getMyProfile()
+        .then((profile) => {
+          if (cancelled) return;
+          setMyProfile(profile);
+          setName(profile.name);
+          setAvatarColor(profile.avatarColor);
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }, [profileId]),
+  );
+
   // 5. Leaderboard (paginated REST fetch on screen entry + infinite scroll)
   useEffect(() => {
     if (screenState !== "leaderboard") return;
     let cancelled = false;
     setLbLoading(true);
-    getLeaderboard(20, 0)
+    lbOffsetRef.current = 0;
+    getLeaderboard(20, 0, lbGameType)
       .then((res) => {
         if (cancelled) return;
         lbOffsetRef.current = res.entries.length;
@@ -375,13 +398,13 @@ export default function HomeScreen() {
     return () => {
       cancelled = true;
     };
-  }, [screenState]);
+  }, [screenState, lbGameType]);
 
   const handleLoadMoreLeaderboard = useCallback(() => {
     if (!lbHasMoreRef.current || lbLoadingMoreRef.current) return;
     lbLoadingMoreRef.current = true;
     setLbLoadingMore(true);
-    getLeaderboard(20, lbOffsetRef.current)
+    getLeaderboard(20, lbOffsetRef.current, lbGameType)
       .then((res) => {
         lbOffsetRef.current += res.entries.length;
         setLbEntries((prev) => [...prev, ...res.entries]);
@@ -393,7 +416,15 @@ export default function HomeScreen() {
         lbLoadingMoreRef.current = false;
         setLbLoadingMore(false);
       });
-  }, []);
+  }, [lbGameType]);
+
+  const handleLeaderboardGameTypeChange = (next: GameType | null) => {
+    setLbEntries([]);
+    setLbHasMore(false);
+    lbHasMoreRef.current = false;
+    lbOffsetRef.current = 0;
+    setLbGameType(next);
+  };
 
   // 6. PresenceClient wiring: roster, direct challenges, and quick match.
   // The shared client stays connected across lobby/duel navigation; this
@@ -455,6 +486,7 @@ export default function HomeScreen() {
         setIsSearchingMatch(true);
       }),
       presence.onQuickMatchFound((msg) => {
+        playSound("matched");
         setIsSearchingMatch(false);
         router.push({
           pathname: "/lobby/[roomId]",
@@ -609,9 +641,8 @@ export default function HomeScreen() {
   // Matchmaking (Quick Match) via PresenceHubDO -> MatchmakerDO.
   // Navigation happens in the onQuickMatchFound listener above.
   const handleQuickMatch = () => {
-    if (selectedGame === "quiz" || selectedGame === "flags" || selectedGame === "ttt") return;
     setIsSearchingMatch(true);
-    getSharedPresenceClient().joinQuickMatch(selectedGame as "math" | "tug");
+    getSharedPresenceClient().joinQuickMatch(selectedGame);
   };
 
   const handleCancelSearch = () => {
@@ -723,6 +754,22 @@ export default function HomeScreen() {
     );
   }
 
+  // Leaderboard/friend-list rows open the full profile page; the ⚔️ DUEL
+  // buttons keep the light game-picker popup via handleChallengeUser above.
+  const handleOpenProfilePage = (userId: string) => {
+    router.push({ pathname: "/profile/[id]", params: { id: userId } });
+  };
+
+  // Home avatar opens your own profile page (editing happens there via its
+  // Edit modal); before a profile exists, fall back to onboarding.
+  const handleOpenOwnProfile = () => {
+    if (!profileId) {
+      setScreenState("onboarding");
+      return;
+    }
+    handleOpenProfilePage(profileId);
+  };
+
   // Safely fallback to FadeIn if ZoomIn is not defined (e.g., on web bundle versions of reanimated)
   const zoomInAnimation = (typeof ZoomIn !== "undefined" && ZoomIn)
     ? ZoomIn.duration(400).springify()
@@ -754,6 +801,8 @@ export default function HomeScreen() {
         myProfile={myProfile}
         pendingCount={pendingCount}
         onlineProfiles={onlineProfiles}
+        onOpenDaily={() => router.push("/daily")}
+        onOpenOwnProfile={handleOpenOwnProfile}
         setSelectedGame={setSelectedGame}
         setSelectedUser={handleSelectedUser}
         setShowUserModal={setShowUserModal}
@@ -787,8 +836,7 @@ export default function HomeScreen() {
         handleFriendAction={handleFriendAction}
         handleDeclineFriendRequest={handleDeclineFriendRequest}
         handleChallengeUser={handleChallengeUser}
-        setSelectedUser={handleSelectedUser}
-        setShowUserModal={setShowUserModal}
+        onOpenProfile={handleOpenProfilePage}
         setScreenState={setScreenState}
         friends={friends}
         incomingRequests={incomingRequests}
@@ -801,10 +849,11 @@ export default function HomeScreen() {
         isLoading={lbLoading}
         isLoadingMore={lbLoadingMore}
         onLoadMore={handleLoadMoreLeaderboard}
+        gameType={lbGameType}
+        onGameTypeChange={handleLeaderboardGameTypeChange}
         profileId={profileId}
         myProfile={myProfile}
-        setSelectedUser={handleSelectedUser}
-        setShowUserModal={setShowUserModal}
+        onOpenProfile={handleOpenProfilePage}
         handleChallengeUser={handleChallengeUser}
         setScreenState={setScreenState}
       />

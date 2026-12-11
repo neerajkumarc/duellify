@@ -58,6 +58,42 @@ describe("MatchmakerDO & PresenceHubDO", () => {
     ws3.close();
   });
 
+  it("quick-matches every mode and never pairs players queued for different modes", async () => {
+    const p1 = await createTestProfile("FlagsOne");
+    const p2 = await createTestProfile("FlagsTwo");
+    const p3 = await createTestProfile("MathThree");
+
+    const ws1 = await connectWs<PresenceServerMessage>("/ws/presence", p1.token);
+    await ws1.waitForType("presence_ready");
+    const ws2 = await connectWs<PresenceServerMessage>("/ws/presence", p2.token);
+    await ws2.waitForType("presence_ready");
+    const ws3 = await connectWs<PresenceServerMessage>("/ws/presence", p3.token);
+    await ws3.waitForType("presence_ready");
+
+    // A math waiter must not be stolen by a flags queue.
+    ws3.send({ type: "quick_match_join", gameType: "math" });
+    await ws3.waitForType("quick_match_waiting");
+
+    ws1.send({ type: "quick_match_join", gameType: "flags" });
+    await ws1.waitForType("quick_match_waiting");
+    ws2.send({ type: "quick_match_join", gameType: "flags" });
+
+    const [found1, found2] = await Promise.all([
+      ws1.waitForType("quick_match_found"),
+      ws2.waitForType("quick_match_found"),
+    ]);
+    expect(found1.gameType).toBe("flags");
+    expect(found1.roomId).toBe(found2.roomId);
+    expect(found1.isHost).not.toBe(found2.isHost);
+
+    ws3.send({ type: "quick_match_cancel" });
+    await ws3.waitForType("quick_match_cancelled");
+
+    ws1.close();
+    ws2.close();
+    ws3.close();
+  });
+
   it("handles challenge_send -> challenge_respond accept/decline and throttled online_roster broadcasts", async () => {
     const p1 = await createTestProfile("ChalSender", "blue");
     const p2 = await createTestProfile("ChalTarget", "orange");

@@ -1,11 +1,12 @@
 import { View, Text, Modal, TouchableOpacity, ScrollView, StyleSheet } from "react-native";
 import { colors, layout, spacing , overlay } from "../../constants/theme";
 import { CTAButton } from "../ui/Button";
+import type { GameType } from "../../shared/protocol";
 
 interface GameTypePromptModalProps {
   visible: boolean;
   targetUser: { name: string } | null;
-  onSelectGame: (gameType: "math" | "tug" | "quiz" | "flags" | "ttt") => void;
+  onSelectGame: (gameType: GameType) => void;
   onClose: () => void;
 }
 
@@ -15,6 +16,7 @@ const GAMES = [
   { gameType: "quiz", color: colors.blue, tagColor: colors.black, tag: "AI POWERED", emoji: "🧠", title: "AI QUIZ", desc: "Any topic, AI-generated questions" },
   { gameType: "flags", color: colors.yellow, tagColor: colors.black, tag: "GEOGRAPHY", emoji: "🌍", title: "FLAG GUESSING", desc: "Guess the country from its flag" },
   { gameType: "ttt", color: colors.purple, tagColor: colors.white, tag: "STRATEGY", emoji: "❌⭕", title: "TIC TAC TOE", desc: "Three in a row wins the round" },
+  { gameType: "sudoku", color: colors.green, tagColor: colors.black, tag: "PUZZLE", emoji: "🔢", title: "SUDOKU", desc: "Fill every row, column and box" },
   // Custom Topic is the quiz flow with a host-entered topic (set in the
   // lobby), same as the home-screen tile — so it sends gameType "quiz".
   { gameType: "quiz", color: colors.purple, tagColor: colors.black, tag: "CUSTOM", emoji: "🎯", title: "CUSTOM TOPIC", desc: "Create your own trivia duel" },

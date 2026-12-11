@@ -251,19 +251,52 @@ async function handleSearchProfiles(
   return jsonResponse({ profiles }, 200);
 }
 
+interface PlayerRatingDTO {
+  gameType: string;
+  rating: number;
+  wins: number;
+  losses: number;
+}
+
+interface RecentMatchDTO {
+  id: string;
+  gameType: string;
+  opponentId: string;
+  opponentName: string | null;
+  // Scores from the viewed player's perspective (myScore is theirs,
+  // opponentScore is the opponent's), regardless of p1/p2 seat.
+  myScore: number;
+  opponentScore: number;
+  winnerId: string | null;
+  reason: string;
+  finishedAt: number;
+}
+
 // Public profile lookup by id (any authenticated user). Used by the client
 // to show FRESH wins/losses/streak in the profile modal — presence rosters
 // and cached list data carry no (or stale) stats, which made the modal
 // permanently show 0W/0L for players tapped from the online stories bar.
+// Also returns per-mode ratings and recent matches (from this player's
+// perspective) for the public profile view.
 async function handleGetProfileById(
   request: Request,
   env: Env,
   profileId: string,
+  url: URL,
 ): Promise<Response> {
   const auth = await requireAuth(request, env);
   if (auth instanceof Response) {
     return auth;
   }
+
+  // Match history pages in fixed 10s: clients fetch more on demand instead
+  // of every profile view paying for the full history (resource saving).
+  const matchesOffset = parseClampedInt(
+    url.searchParams.get("matchesOffset"),
+    0,
+    0,
+    1000,
+  );
 
   const row = await env.DB.prepare(
     `SELECT ${PROFILE_COLUMNS} FROM profiles WHERE id = ?1`,
@@ -275,7 +308,53 @@ async function handleGetProfileById(
     return errorResponse("Profile not found", 404);
   }
 
-  return jsonResponse({ profile: mapProfileRow(row) }, 200);
+  const [ratingsRes, matchesRes] = await Promise.all([
+    // PK (profile_id, game_type) bounds this to the player's own rows.
+    env.DB.prepare(
+      `SELECT game_type AS gameType, rating, wins, losses
+       FROM player_ratings WHERE profile_id = ?1
+       ORDER BY rating DESC LIMIT 10`,
+    )
+      .bind(profileId)
+      .all<PlayerRatingDTO>(),
+    // Ordered via idx_matches_finished_at; LEFT JOIN keeps the match even
+    // if the opponent profile was removed (opponentName then null).
+    env.DB.prepare(
+      `SELECT m.id AS id, m.game_type AS gameType,
+              CASE WHEN m.player1_id = ? THEN m.player2_id ELSE m.player1_id END AS opponentId,
+              opp.name AS opponentName,
+              CASE WHEN m.player1_id = ? THEN m.p1_score ELSE m.p2_score END AS myScore,
+              CASE WHEN m.player1_id = ? THEN m.p2_score ELSE m.p1_score END AS opponentScore,
+              m.winner_id AS winnerId, m.reason AS reason, m.finished_at AS finishedAt
+       FROM matches m
+       LEFT JOIN profiles opp
+         ON opp.id = CASE WHEN m.player1_id = ? THEN m.player2_id ELSE m.player1_id END
+       WHERE m.player1_id = ? OR m.player2_id = ?
+       ORDER BY m.finished_at DESC LIMIT 11 OFFSET ?`,
+    )
+      .bind(
+        profileId,
+        profileId,
+        profileId,
+        profileId,
+        profileId,
+        profileId,
+        matchesOffset,
+      )
+      .all<RecentMatchDTO>(),
+  ]);
+
+  const ratings: PlayerRatingDTO[] = ratingsRes.results ?? [];
+  const fetchedMatches: RecentMatchDTO[] = matchesRes.results ?? [];
+  // One extra row tells the client whether another page exists, without a
+  // second COUNT query.
+  const hasMoreMatches = fetchedMatches.length > 10;
+  const recentMatches = fetchedMatches.slice(0, 10);
+
+  return jsonResponse(
+    { profile: mapProfileRow(row), ratings, recentMatches, hasMoreMatches },
+    200,
+  );
 }
 
 
@@ -312,7 +391,7 @@ export async function handleProfilesRoute(
   // catch-all /:id pattern never shadows them.
   const byIdMatch = pathname.match(/^\/api\/profiles\/([^/]+)$/);
   if (byIdMatch && request.method === "GET") {
-    return handleGetProfileById(request, env, decodeURIComponent(byIdMatch[1]));
+    return handleGetProfileById(request, env, decodeURIComponent(byIdMatch[1]), url);
   }
 
   return null;

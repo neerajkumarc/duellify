@@ -25,26 +25,29 @@ import {
     type QuestionPayload,
     type RematchState,
     type RoomPhase,
+    type SudokuState,
     type TttSnapshot,
 } from "@/lib/realtime";
 import { colors, layout, spacing , overlay } from "../../constants/theme";
 import { CTAButton, AnswerButton } from "../../components/ui/Button";
+import { Confetti } from "../../components/ui/Confetti";
 import { getWinningLine } from "../../shared/tictactoe";
 import { generateQuestion } from "../../shared/math";
 import { generateFlagQuestions } from "../../shared/flags";
+import { EMOTE_ALLOWLIST, isGameType } from "../../shared/protocol";
+import { computeAnswerOutcome, matchesOption } from "../../shared/scoring";
+import {
+    applySudokuMove,
+    generateSudokuPuzzle,
+    nextSudokuEmptyCell,
+    type SudokuPuzzle,
+} from "../../shared/sudoku";
+import { isSoundMuted, playSound, setSoundMuted } from "../../lib/sounds";
 
 const TUG_WIN_THRESHOLD = 5;
 
 function parseGameType(raw?: string): GameType {
-    if (raw === "tug" || raw === "quiz" || raw === "math" || raw === "flags" || raw === "ttt") {
-        return raw;
-    }
-    return "math";
-}
-
-function matchesOption(a: number | string | null, b: number | string | null): boolean {
-    if (a === null || b === null) return false;
-    return a === b || String(a) === String(b);
+    return isGameType(raw) ? raw : "math";
 }
 
 interface MatchResultState {
@@ -52,6 +55,26 @@ interface MatchResultState {
     tied: boolean;
     reason: MatchEndReason;
     finalScores: Record<string, FinalPlayerScore>;
+}
+
+function EmoteBubble({ emoji, mine }: { emoji: string; mine: boolean }) {
+    return (
+        <Animated.View entering={ZoomIn.duration(300).springify()} exiting={FadeOut.duration(200)}>
+            <Animated.View
+                entering={FadeInUp.duration(300)}
+                style={{
+                    backgroundColor: mine ? colors.green : colors.purple,
+                    borderWidth: 2,
+                    borderColor: colors.black,
+                    borderRadius: 20,
+                    paddingHorizontal: spacing.sm,
+                    paddingVertical: 4,
+                }}
+            >
+                <Text style={{ fontSize: 64 }}>{emoji}</Text>
+            </Animated.View>
+        </Animated.View>
+    );
 }
 
 export default function DuelScreen() {
@@ -134,6 +157,10 @@ export default function DuelScreen() {
     const [currentQuestion, setCurrentQuestion] = useState<QuestionPayload | null>(null);
     const [tttSnapshot, setTttSnapshot] = useState<TttSnapshot | null>(null);
     const [tttPendingCell, setTttPendingCell] = useState<number | null>(null);
+    const [sudokuState, setSudokuState] = useState<SudokuState | null>(null);
+    const [sudokuSelectedCell, setSudokuSelectedCell] = useState<number | null>(null);
+    const [sudokuWrongCell, setSudokuWrongCell] = useState<number | null>(null);
+    const [sudokuFlashCells, setSudokuFlashCells] = useState<number[]>([]);
 
     // Opponent & Rematch State
     const [opponent, setOpponent] = useState<DuelPlayerSnapshot | null>(null);
@@ -144,6 +171,9 @@ export default function DuelScreen() {
     const [oppRematchState, setOppRematchState] = useState<RematchState>("none");
     const [isGeneratingRematch, setIsGeneratingRematch] = useState<boolean>(false);
     const [matchResult, setMatchResult] = useState<MatchResultState | null>(null);
+    const [emoteBubbles, setEmoteBubbles] = useState<{ id: string; emoji: string; mine: boolean }[]>([]);
+    const [emoteCooldown, setEmoteCooldown] = useState(false);
+    const [soundMuted, setSoundMutedState] = useState(isSoundMuted());
     const [roomError, setRoomError] = useState<string | null>(null);
     const [showLeaveConfirm, setShowLeaveConfirm] = useState<boolean>(false);
 
@@ -158,6 +188,16 @@ export default function DuelScreen() {
     // tap always registers on the first touch (not after a re-render).
     const answeredQuestionRef = useRef<number | null>(null);
     const tttPendingRef = useRef<number | null>(null);
+    // Sudoku refs mirror the latest render so tap handlers and WS echoes
+    // always read fresh board/selection/score (no stale-closure taps).
+    const sudokuStateRef = useRef<SudokuState | null>(null);
+    const sudokuSelectedCellRef = useRef<number | null>(null);
+    const sudokuPuzzleCacheRef = useRef<Map<string, SudokuPuzzle>>(new Map());
+    const sudokuAdvanceTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const sudokuStashedAdvanceRef = useRef<SudokuState | null>(null);
+    const sudokuFlashTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const scoreRef = useRef<number>(0);
+    const pullCountRef = useRef<number>(0);
     const flashTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     // Question-sequence refs (read by WS handlers / timers without stale
     // render closures). The sequence is per-player: seeded modes derive
@@ -171,10 +211,189 @@ export default function DuelScreen() {
     const questionCountRef = useRef<number>(totalQuestions);
     const storedQuestionsRef = useRef<Map<number, QuestionPayload>>(new Map());
     const flagsCacheRef = useRef<{ key: string; list: QuestionPayload[] } | null>(null);
+    // Highest questionsAnswered applied per player. Local answers advance this
+    // before the server echo arrives, so a late lower-version score_update /
+    // room_state can never roll the shown score back (then forward again).
+    const scoreVersionRef = useRef<Map<string, number>>(new Map());
+    const lastSelfEmoteAtRef = useRef(0);
+    const emoteCooldownTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    // Emotes paint optimistically for the sender (instant, no WS round-trip)
+    // and from the server echo for the opponent; anchors follow the sender's
+    // side of the header. 1.8s lifetime keeps the stack short.
+    const showEmoteBubble = useCallback((emoji: string, mine: boolean) => {
+        const id = `${Date.now()}-${Math.random()}`;
+        setEmoteBubbles((prev) => [...prev.slice(-5), { id, emoji, mine }]);
+        setTimeout(() => {
+            setEmoteBubbles((prev) => prev.filter((b) => b.id !== id));
+        }, 1800);
+    }, []);
+
+    const handleEmotePress = (emoji: string) => {
+        if (emoteCooldown || !profileId) return;
+        lastSelfEmoteAtRef.current = Date.now();
+        setEmoteCooldown(true);
+        showEmoteBubble(emoji, true);
+        clientRef.current?.sendEmote(emoji);
+        if (emoteCooldownTimerRef.current) clearTimeout(emoteCooldownTimerRef.current);
+        emoteCooldownTimerRef.current = setTimeout(() => setEmoteCooldown(false), 2000);
+    };
+
+    const shouldApplyScore = (
+        profileId: string | null | undefined,
+        version: number,
+        force = false,
+    ): boolean => {
+        if (!profileId || !Number.isFinite(version)) return force;
+        const seen = scoreVersionRef.current.get(profileId) ?? -1;
+        if (!force && version < seen) return false;
+        if (version > seen) scoreVersionRef.current.set(profileId, version);
+        return true;
+    };
 
     profileIdRef.current = profileId;
     phaseRef.current = phase;
     activeGameTypeRef.current = activeGameType;
+    sudokuStateRef.current = sudokuState;
+    sudokuSelectedCellRef.current = sudokuSelectedCell;
+    scoreRef.current = score;
+    pullCountRef.current = pullCount;
+
+    // --- Sudoku local-first helpers -------------------------------------
+    // The room seed (seedRef, set from room_state/game_starting before any
+    // sudoku_state) fully determines each puzzle, so the client derives
+    // givens+solution locally and checks taps instantly. Server echoes are
+    // merged without ever clearing selection or reverting a local fill.
+    const setSudokuSelection = useCallback((cell: number | null) => {
+        sudokuSelectedCellRef.current = cell;
+        setSudokuSelectedCell(cell);
+    }, []);
+
+    const scheduleSudokuFlashClear = useCallback(() => {
+        if (sudokuFlashTimeoutRef.current !== null) {
+            clearTimeout(sudokuFlashTimeoutRef.current);
+        }
+        sudokuFlashTimeoutRef.current = setTimeout(() => {
+            sudokuFlashTimeoutRef.current = null;
+            setSudokuFlashCells([]);
+            setSudokuWrongCell(null);
+        }, 700);
+    }, []);
+
+    const deriveSudokuPuzzle = useCallback((puzzleIndex: number): SudokuPuzzle | null => {
+        const seed = seedRef.current;
+        if (seed === null) return null;
+        const key = `${seed}:${puzzleIndex}`;
+        const cached = sudokuPuzzleCacheRef.current.get(key);
+        if (cached) return cached;
+        try {
+            const puzzle = generateSudokuPuzzle(puzzleIndex, seed);
+            sudokuPuzzleCacheRef.current.set(key, puzzle);
+            return puzzle;
+        } catch {
+            return null;
+        }
+    }, []);
+
+    const clearSudokuTransient = useCallback(() => {
+        if (sudokuAdvanceTimeoutRef.current !== null) {
+            clearTimeout(sudokuAdvanceTimeoutRef.current);
+            sudokuAdvanceTimeoutRef.current = null;
+        }
+        sudokuStashedAdvanceRef.current = null;
+        sudokuStateRef.current = null;
+        setSudokuState(null);
+        setSudokuSelection(null);
+        setSudokuWrongCell(null);
+        setSudokuFlashCells([]);
+    }, [setSudokuSelection]);
+
+    // After the completion flash (700ms), move to the next puzzle: derived
+    // locally when possible, else the stashed server state for it.
+    const scheduleSudokuAdvance = useCallback((fromPuzzleIndex: number) => {
+        if (sudokuAdvanceTimeoutRef.current !== null) {
+            clearTimeout(sudokuAdvanceTimeoutRef.current);
+        }
+        sudokuAdvanceTimeoutRef.current = setTimeout(() => {
+            sudokuAdvanceTimeoutRef.current = null;
+            const cur = sudokuStateRef.current;
+            const stashed = sudokuStashedAdvanceRef.current;
+            sudokuStashedAdvanceRef.current = null;
+            if (!cur || cur.puzzleIndex !== fromPuzzleIndex || cur.completed) return;
+            const nextIndex = fromPuzzleIndex + 1;
+            if (nextIndex >= cur.puzzlesTotal) return;
+            const derived = deriveSudokuPuzzle(nextIndex);
+            const next: SudokuState = stashed && stashed.puzzleIndex === nextIndex && !derived
+                ? stashed
+                : {
+                      puzzleIndex: nextIndex,
+                      givens: derived?.givens ?? stashed?.givens ?? cur.givens,
+                      board: new Array<number | null>(cur.givens.length).fill(null),
+                      puzzlesTotal: cur.puzzlesTotal,
+                      completed: false,
+                  };
+            sudokuStateRef.current = next;
+            setSudokuState(next);
+            setSudokuFlashCells([]);
+            setSudokuWrongCell(null);
+            setSudokuSelection(nextSudokuEmptyCell(next.givens, next.board));
+        }, 700);
+    }, [deriveSudokuPuzzle, setSudokuSelection]);
+
+    // Merge a server sudoku_state echo: same puzzle -> keep every local fill
+    // and the current selection (server fills only adopted into locally empty
+    // cells); next puzzle while our completion flash is showing -> stash it
+    // for the scheduled advance instead of cutting the flash short.
+    const mergeSudokuServerState = useCallback((incoming: SudokuState) => {
+        const local = sudokuStateRef.current;
+        if (local && incoming.puzzleIndex !== local.puzzleIndex) {
+            const localComplete =
+                !local.completed &&
+                local.board.every((v, i) => v !== null || local.givens[i] !== null);
+            if (
+                incoming.puzzleIndex === local.puzzleIndex + 1 &&
+                localComplete &&
+                !incoming.completed
+            ) {
+                sudokuStashedAdvanceRef.current = incoming;
+                if (sudokuAdvanceTimeoutRef.current === null) {
+                    scheduleSudokuAdvance(local.puzzleIndex);
+                }
+                return;
+            }
+            // A different puzzle (advance we missed, resync): adopt wholesale.
+            sudokuStateRef.current = incoming;
+            setSudokuState(incoming);
+            setSudokuFlashCells([]);
+            setSudokuWrongCell(null);
+            setSudokuSelection(
+                incoming.completed ? null : nextSudokuEmptyCell(incoming.givens, incoming.board),
+            );
+            return;
+        }
+        if (!local) {
+            sudokuStateRef.current = incoming;
+            setSudokuState(incoming);
+            setSudokuSelection(
+                incoming.completed ? null : nextSudokuEmptyCell(incoming.givens, incoming.board),
+            );
+            return;
+        }
+        const mergedBoard = local.board.map((v, i) => v ?? incoming.board[i] ?? null);
+        const merged: SudokuState = { ...incoming, board: mergedBoard };
+        sudokuStateRef.current = merged;
+        setSudokuState(merged);
+        const sel = sudokuSelectedCellRef.current;
+        if (incoming.completed) {
+            setSudokuSelection(null);
+        } else if (
+            sel !== null &&
+            (merged.givens[sel] !== null || merged.board[sel] !== null)
+        ) {
+            setSudokuSelection(nextSudokuEmptyCell(merged.givens, merged.board, sel));
+        }
+        // Otherwise selection (and any in-progress flash) is untouched.
+    }, [scheduleSudokuAdvance, setSudokuSelection]);
 
     // Flatten a payload's nextQuestion chain (quiz) into the local store.
     const storeQuestionChain = (q: QuestionPayload | null | undefined) => {
@@ -194,7 +413,7 @@ export default function DuelScreen() {
             return storedQuestionsRef.current.get(index) ?? null;
         }
         const seed = seedRef.current;
-        if (seed === null || gameType === "ttt") return null;
+        if (seed === null || gameType === "ttt" || gameType === "sudoku") return null;
         if (gameType === "flags") {
             const count = questionCountRef.current;
             const key = `${seed}:${count}`;
@@ -316,6 +535,19 @@ export default function DuelScreen() {
                         msg.gameType === "quiz" || msg.gameType === "flags" ? msg.questionCount || 15 : 999;
                     setIsGeneratingRematch(msg.isGenerating);
 
+                    // Sudoku is per-player and only exists mid-match: drop it
+                    // for every other mode/phase, and keep it during a
+                    // playing resync (the server re-sends sudoku_state right
+                    // after room_state on join).
+                    if (
+                        msg.gameType !== "sudoku" ||
+                        msg.phase === "lobby" ||
+                        msg.phase === "countdown" ||
+                        msg.phase === "finished"
+                    ) {
+                        clearSudokuTransient();
+                    }
+
                     if (msg.startedAt !== null) {
                         setStartTimeState(msg.startedAt);
                     }
@@ -327,12 +559,27 @@ export default function DuelScreen() {
                     const me = msg.players.find((p) => p.profileId === myId);
                     const opp = msg.players.find((p) => p.profileId !== myId) ?? null;
 
+                    // Lobby/countdown means scores were reset server-side:
+                    // drop old versions so version 0 applies again.
+                    if (msg.phase === "lobby" || msg.phase === "countdown") {
+                        if (me) scoreVersionRef.current.delete(me.profileId);
+                        if (opp) scoreVersionRef.current.delete(opp.profileId);
+                    }
+                    const applyMe = me
+                        ? shouldApplyScore(me.profileId, me.questionsAnswered, msg.phase === "finished")
+                        : false;
+                    const applyOpp = opp
+                        ? shouldApplyScore(opp.profileId, opp.questionsAnswered, msg.phase === "finished")
+                        : false;
+
                     if (me) {
                         setDisplayName(me.name);
-                        setScore(me.score);
-                        setMyStreak(me.streak);
-                        setPullCount(me.pullCount);
-                        setQuestionsAnswered(me.questionsAnswered);
+                        if (applyMe) {
+                            setScore(me.score);
+                            setMyStreak(me.streak);
+                            setPullCount(me.pullCount);
+                            setQuestionsAnswered(me.questionsAnswered);
+                        }
                         // Server index can lag our locally-advanced index
                         // (answer still in flight) — applyQuestion is
                         // monotonic, so don't rewind the displayed index here.
@@ -342,11 +589,17 @@ export default function DuelScreen() {
                         setMyRematchState(me.rematchState);
                     }
 
-                    setOpponent(opp);
+                    setOpponent((prev) =>
+                        prev && opp && !applyOpp
+                            ? { ...opp, score: prev.score, pullCount: prev.pullCount, questionsAnswered: prev.questionsAnswered }
+                            : opp,
+                    );
                     if (opp) {
                         setLastOpponentName(opp.name);
-                        setLastOpponentScore(opp.score);
-                        setLastOpponentPullCount(opp.pullCount);
+                        if (applyOpp) {
+                            setLastOpponentScore(opp.score);
+                            setLastOpponentPullCount(opp.pullCount);
+                        }
                         setOppRematchState(opp.rematchState);
                     } else {
                         setOppRematchState("none");
@@ -428,6 +681,7 @@ export default function DuelScreen() {
                     currentQuestionRef.current = null;
                     storedQuestionsRef.current = new Map();
                     flagsCacheRef.current = null;
+                    scoreVersionRef.current.clear();
 
                     setStartTimeState(msg.startedAt);
                     setEndsAtState(msg.endsAt);
@@ -462,6 +716,7 @@ export default function DuelScreen() {
                     tttPendingRef.current = null;
                     setTttPendingCell(null);
                     tttNextRoundSentRef.current = null;
+                    clearSudokuTransient();
                     setMatchResult(null);
                     setMyRematchState("none");
                     setOppRematchState("none");
@@ -502,12 +757,44 @@ export default function DuelScreen() {
                     break;
                 }
 
+                case "sudoku_state": {
+                    // Echoes never clear selection or revert local fills (see
+                    // mergeSudokuServerState): the tap already painted locally.
+                    mergeSudokuServerState({
+                        puzzleIndex: msg.puzzleIndex,
+                        givens: msg.givens,
+                        board: msg.board,
+                        puzzlesTotal: msg.puzzlesTotal,
+                        completed: msg.completed,
+                    });
+                    if (phaseRef.current === "countdown") {
+                        setPhase("playing");
+                    }
+                    break;
+                }
+
                 case "score_update": {
                     for (const p of msg.players) {
+                        // Stale echo (version below what this phone already
+                        // applied locally): skip, or the score flickers back.
+                        if (!shouldApplyScore(p.profileId, p.questionsAnswered)) continue;
                         if (p.profileId === myId) {
-                            setScore(p.score);
+                            // Sudoku score changes per cell, not per
+                            // questionsAnswered version, so a stale echo for an
+                            // earlier tap can arrive after a later tap already
+                            // applied locally: never roll the shown score back.
+                            const isSudoku = activeGameTypeRef.current === "sudoku";
+                            const nextScore = isSudoku
+                                ? Math.max(p.score, scoreRef.current)
+                                : p.score;
+                            const nextPulls = isSudoku
+                                ? Math.max(p.pullCount, pullCountRef.current)
+                                : p.pullCount;
+                            scoreRef.current = nextScore;
+                            pullCountRef.current = nextPulls;
+                            setScore(nextScore);
                             setMyStreak(p.streak);
-                            setPullCount(p.pullCount);
+                            setPullCount(nextPulls);
                             setQuestionsAnswered(p.questionsAnswered);
                         } else {
                             setLastOpponentScore(p.score);
@@ -528,6 +815,17 @@ export default function DuelScreen() {
                     break;
                 }
 
+                case "emote": {
+                    const mine = msg.profileId === myId;
+                    // The sender already painted its optimistic bubble.
+                    if (mine && Date.now() - lastSelfEmoteAtRef.current < 1500) {
+                        break;
+                    }
+                    playSound("emote");
+                    showEmoteBubble(msg.emoji, mine);
+                    break;
+                }
+
                 case "match_end": {
                     if (flashTimeoutRef.current !== null) {
                         clearTimeout(flashTimeoutRef.current);
@@ -542,6 +840,7 @@ export default function DuelScreen() {
 
                     if (myId && msg.finalScores[myId]) {
                         const myFinal = msg.finalScores[myId];
+                        shouldApplyScore(myFinal.profileId, myFinal.questionsAnswered, true);
                         setScore(myFinal.score);
                         setPullCount(myFinal.pullCount);
                         setQuestionsAnswered(myFinal.questionsAnswered);
@@ -556,13 +855,16 @@ export default function DuelScreen() {
                         (p) => p.profileId !== myId
                     );
                     if (oppFinal) {
+                        shouldApplyScore(oppFinal.profileId, oppFinal.questionsAnswered, true);
                         setLastOpponentName(oppFinal.name);
                         setLastOpponentScore(oppFinal.score);
                         setLastOpponentPullCount(oppFinal.pullCount);
                     }
 
+                    const wonMatch = !msg.tied && msg.winnerId === myId;
+                    playSound(wonMatch ? "win" : "lose");
                     if (activeGameTypeRef.current === "tug") {
-                        if (!msg.tied && msg.winnerId === myId) {
+                        if (wonMatch) {
                             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
                         } else if (!msg.tied) {
                             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
@@ -598,12 +900,18 @@ export default function DuelScreen() {
                         msg.code === "CELL_OCCUPIED" ||
                         msg.code === "ROUND_OVER" ||
                         msg.code === "INVALID_CELL" ||
+                        msg.code === "INVALID_PUZZLE_INDEX" ||
+                        msg.code === "INVALID_VALUE" ||
+                        msg.code === "CELL_FIXED" ||
+                        msg.code === "ALREADY_FINISHED" ||
                         msg.code === "MATCH_NOT_STARTED"
                     ) {
                         answeredQuestionRef.current = null;
                         tttPendingRef.current = null;
                         setSelectedOption(null);
                         setTttPendingCell(null);
+                        // Sudoku selection deliberately survives errors/echoes:
+                        // a rejected or duplicate tap must not lose focus.
                     } else if (msg.code === "UNAUTHORIZED") {
                         router.replace("/");
                     } else if (msg.code === "ROOM_FULL") {
@@ -631,6 +939,14 @@ export default function DuelScreen() {
                 clearTimeout(flashTimeoutRef.current);
                 flashTimeoutRef.current = null;
             }
+            if (sudokuFlashTimeoutRef.current !== null) {
+                clearTimeout(sudokuFlashTimeoutRef.current);
+                sudokuFlashTimeoutRef.current = null;
+            }
+            if (sudokuAdvanceTimeoutRef.current !== null) {
+                clearTimeout(sudokuAdvanceTimeoutRef.current);
+                sudokuAdvanceTimeoutRef.current = null;
+            }
             unsubscribe();
             client.disconnect();
             if (clientRef.current === client) {
@@ -647,7 +963,10 @@ export default function DuelScreen() {
         paramQuestionCount,
         paramIsHost,
         scorePopScale,
+        showEmoteBubble,
         router,
+        clearSudokuTransient,
+        mergeSudokuServerState,
     ]);
 
     // 3. Countdown & match timers (clock-skew compensated via client.getRemainingSeconds)
@@ -663,10 +982,15 @@ export default function DuelScreen() {
 
             if (phase === "countdown") {
                 if (remaining <= 0) {
+                    if (countdownValueRef.current !== 0) {
+                        countdownValueRef.current = 0;
+                        playSound("go");
+                    }
                     setPhase("playing");
                 } else if (remaining !== countdownValueRef.current) {
                     countdownValueRef.current = remaining;
                     setCountdownValue(remaining);
+                    playSound("tick");
                 }
             } else if (remaining !== timeLeftRef.current) {
                 timeLeftRef.current = remaining;
@@ -685,7 +1009,7 @@ export default function DuelScreen() {
 
     useEffect(() => {
         if (activeGameType === "tug") {
-            ropePositionShared.value = withTiming(netRopePosition, { duration: 400 });
+            ropePositionShared.value = netRopePosition;
         }
     }, [netRopePosition, activeGameType, ropePositionShared]);
 
@@ -706,29 +1030,27 @@ export default function DuelScreen() {
             if (answeredQuestionRef.current === currentQuestion.index) return;
             answeredQuestionRef.current = currentQuestion.index;
 
-            // Client-authoritative marking: the correct answer shipped with
-            // the question, so correctness + score are decided right here —
-            // no server round-trip, no waiting. The claim is relayed to the
-            // server (which stores + broadcasts it to the opponent); after a
-            // brief green/red flash the pre-sent next question is shown.
+            // Optimistic local paint: the correct answer shipped with the
+            // question, so the flash and score preview are instant. The
+            // server recomputes the authoritative totals from the same
+            // shared formula and broadcasts them.
             const correct = matchesOption(selectedAnswer, currentQuestion.correctAnswer);
-            const multiplier = myStreak >= 5 ? 3 : myStreak >= 3 ? 2 : 1;
-            const newStreak = correct ? myStreak + 1 : 0;
-            const newScore = correct ? score + 10 * multiplier : Math.max(0, score - 3);
-            const newPullCount =
-                activeGameType === "tug"
-                    ? correct
-                        ? pullCount + 1
-                        : Math.max(-15, pullCount - 1)
-                    : pullCount;
-            const newQuestionsAnswered = questionsAnswered + 1;
+            const outcome = computeAnswerOutcome({
+                correct,
+                isTug: activeGameType === "tug",
+                state: { score, streak: myStreak, pullCount, questionsAnswered },
+            });
 
-            setScore(newScore);
-            setMyStreak(newStreak);
-            setPullCount(newPullCount);
-            setQuestionsAnswered(newQuestionsAnswered);
-            setLastScoreDelta(newScore - score);
+            // Record the new version now, before the server echo can arrive:
+            // a late echo for the previous answer must not roll this back.
+            shouldApplyScore(profileIdRef.current, outcome.questionsAnswered);
+            setScore(outcome.score);
+            setMyStreak(outcome.streak);
+            setPullCount(outcome.pullCount);
+            setQuestionsAnswered(outcome.questionsAnswered);
+            setLastScoreDelta(outcome.score - score);
 
+            playSound(correct ? "correct" : "wrong");
             if (correct) {
                 Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
                 scorePopScale.value = withSequence(
@@ -739,13 +1061,7 @@ export default function DuelScreen() {
                 Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
             }
 
-            clientRef.current.submitAnswer(currentQuestion.index, selectedAnswer, {
-                correct,
-                score: newScore,
-                streak: newStreak,
-                pullCount: newPullCount,
-                questionsAnswered: newQuestionsAnswered,
-            });
+            clientRef.current.submitAnswer(currentQuestion.index, selectedAnswer);
 
             // Green/red flash painted instantly from the local correct
             // answer (no server wait), then advance after a short beat.
@@ -799,6 +1115,94 @@ export default function DuelScreen() {
         },
         [activeGameType, phase, tttSnapshot, profileId]
     );
+
+    const handleSudokuCellPress = (cellIndex: number) => {
+        if (activeGameType !== "sudoku" || phase !== "playing") return;
+        const state = sudokuStateRef.current ?? sudokuState;
+        if (!state || state.completed) return;
+        if (state.givens[cellIndex] !== null) return;
+        if (state.board[cellIndex] !== null) return;
+        setSudokuSelection(cellIndex);
+    };
+
+    // Local-first checking: derive the puzzle from (seed, puzzleIndex) and
+    // apply the shared scoring helper instantly — no pending state, no
+    // waiting for the WS echo. The move is still sent fire-and-forget so the
+    // DuelRoom can sync the opponent, persist the score and detect match end;
+    // its sudoku_state echo merges without reverting this fill.
+    const handleSudokuNumberPress = (value: number) => {
+        if (activeGameType !== "sudoku" || phase !== "playing") return;
+        const state = sudokuStateRef.current ?? sudokuState;
+        if (!state || state.completed) return;
+        const cellIndex = sudokuSelectedCellRef.current ?? sudokuSelectedCell;
+        if (cellIndex === null || !clientRef.current) return;
+        if (state.givens[cellIndex] !== null) return;
+        if (state.board[cellIndex] !== null) return;
+
+        clientRef.current.sudokuMove(state.puzzleIndex, cellIndex, value);
+
+        const derived = deriveSudokuPuzzle(state.puzzleIndex);
+        const puzzle =
+            derived && derived.givens.every((g, i) => g === state.givens[i]) ? derived : null;
+        if (!puzzle) {
+            // No usable local solution (seed missing / derivable givens don't
+            // match the server's): fall back to the server echo, which merges
+            // the result in. Selection is kept either way.
+            return;
+        }
+
+        const result = applySudokuMove(puzzle, state.board, cellIndex, value, scoreRef.current);
+        scoreRef.current = result.score;
+        setScore(result.score);
+        setLastScoreDelta(result.gained);
+
+        if (!result.correct) {
+            // Red flash, score −3 (min 0) — and selection stays on this cell
+            // so the player can try another number without re-tapping it.
+            playSound("wrong");
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+            setSudokuWrongCell(cellIndex);
+            scheduleSudokuFlashClear();
+            return;
+        }
+
+        playSound("correct");
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        scorePopScale.value = withSequence(
+            withTiming(1.2, { duration: 150 }),
+            withTiming(1, { duration: 150 }),
+        );
+        pullCountRef.current += 1;
+        setPullCount(pullCountRef.current);
+
+        const nextState: SudokuState = { ...state, board: result.board };
+        sudokuStateRef.current = nextState;
+        setSudokuState(nextState);
+        setSudokuWrongCell(null);
+        setSudokuFlashCells(result.flashedCells);
+        scheduleSudokuFlashClear();
+
+        if (result.puzzleComplete) {
+            const answered = state.puzzleIndex + 1;
+            shouldApplyScore(profileIdRef.current, answered);
+            setQuestionsAnswered(answered);
+            if (answered >= state.puzzlesTotal) {
+                const completedState: SudokuState = { ...nextState, completed: true };
+                sudokuStateRef.current = completedState;
+                setSudokuState(completedState);
+                setSudokuSelection(null);
+            } else {
+                // Keep the solved board up for the green flash, then advance
+                // locally (a stashed server advance is used only if local
+                // derivation is unavailable — see scheduleSudokuAdvance).
+                setSudokuSelection(null);
+                scheduleSudokuAdvance(state.puzzleIndex);
+            }
+        } else {
+            // Focus moves to the next empty cell (wrapping) after a fill.
+            setSudokuSelection(nextSudokuEmptyCell(state.givens, result.board, cellIndex));
+        }
+    };
 
     // After a round is decided (and the match is not), advance to the next
     // round locally after a beat so players can see the winning board. Both
@@ -868,6 +1272,21 @@ export default function DuelScreen() {
             accessibilityLabel="Leave match"
         >
             <Text style={styles.leavePillText}>🚪 LEAVE</Text>
+        </TouchableOpacity>
+    );
+
+    const soundPill = (
+        <TouchableOpacity
+            onPress={() => {
+                const next = !soundMuted;
+                setSoundMuted(next);
+                setSoundMutedState(next);
+            }}
+            activeOpacity={0.8}
+            style={styles.leavePill}
+            accessibilityLabel={soundMuted ? "Unmute sounds" : "Mute sounds"}
+        >
+            <Text style={styles.leavePillText}>{soundMuted ? "🔇" : "🔊"}</Text>
         </TouchableOpacity>
     );
 
@@ -989,9 +1408,12 @@ export default function DuelScreen() {
                         top: spacing.xl,
                         left: layout.screenPaddingH,
                         zIndex: 10,
+                        flexDirection: "row",
+                        gap: spacing.xs,
                     }}
                 >
                     {leavePill}
+                    {soundPill}
                 </View>
                 {leaveConfirmModal}
             </View>
@@ -1015,8 +1437,10 @@ export default function DuelScreen() {
         const statusColor = tied ? colors.purple : won ? colors.green : colors.orange;
         const opponentConnected = Boolean(opponent && opponent.connected);
         const oppDisplayName = lastOpponentName || opponent?.name || "OPPONENT";
+        const myFinal = profileId ? matchResult?.finalScores[profileId] : undefined;
 
         return (
+          <View style={{ flex: 1, backgroundColor: colors.bgBlack }}>
             <ScrollView
                 style={{
                     flex: 1,
@@ -1130,6 +1554,18 @@ export default function DuelScreen() {
                                 >
                                     {displayName}
                                 </Text>
+                                {myFinal?.ratingDelta !== undefined && (
+                                    <Text
+                                        style={{
+                                            fontFamily: "Anton_400Regular",
+                                            fontSize: 12,
+                                            color: myFinal.ratingDelta >= 0 ? colors.green : colors.wrong,
+                                        }}
+                                    >
+                                        ⚡ {myFinal.ratingAfter} ({myFinal.ratingDelta >= 0 ? "+" : ""}
+                                        {myFinal.ratingDelta})
+                                    </Text>
+                                )}
                             </View>
                         </View>
                         {activeGameType === "tug" ? (
@@ -1322,6 +1758,8 @@ export default function DuelScreen() {
                     </View>
                 </Modal>
             </ScrollView>
+            {won && !tied && <Confetti />}
+          </View>
         );
     }
 
@@ -1360,12 +1798,13 @@ export default function DuelScreen() {
                 {/* Header info */}
                 <View style={{ marginBottom: spacing.md }}>
                     {/* Leave pill pinned top-left, above the score row */}
-                    <View style={{ marginBottom: spacing.sm }}>
+                    <View style={{ marginBottom: spacing.sm, flexDirection: "row", gap: spacing.xs }}>
                         {leavePill}
+                        {soundPill}
                         {leaveConfirmModal}
                     </View>
                     {/* Points & Timer Row */}
-                    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", position: "relative" }}>
                         <Animated.View style={[scoreStyle, { flex: 1 }]}>
                             <View style={{ flexDirection: "row", alignItems: "baseline", gap: spacing.xs }}>
                                 <Text
@@ -1447,6 +1886,32 @@ export default function DuelScreen() {
                                 {activeGameType === "tug" ? "PULLS" : "POINTS"}
                             </Text>
                         </View>
+
+                        {/* Emote overlay: absolute over the points row (anchored
+                            by sender side) so bubbles never push the question down. */}
+                        <View
+                            pointerEvents="none"
+                            style={{
+                                position: "absolute",
+                                left: 0,
+                                right: 0,
+                                top: -16,
+                                flexDirection: "row",
+                                justifyContent: "space-between",
+                                zIndex: 10,
+                            }}
+                        >
+                            <View style={{ flex: 1, alignItems: "flex-start", gap: spacing.xs }}>
+                                {emoteBubbles.filter((b) => b.mine).map((bubble) => (
+                                    <EmoteBubble key={bubble.id} emoji={bubble.emoji} mine />
+                                ))}
+                            </View>
+                            <View style={{ flex: 1, alignItems: "flex-end", gap: spacing.xs }}>
+                                {emoteBubbles.filter((b) => !b.mine).map((bubble) => (
+                                    <EmoteBubble key={bubble.id} emoji={bubble.emoji} mine={false} />
+                                ))}
+                            </View>
+                        </View>
                     </View>
 
                     {/* Names Row (Fully Visible, Wraps to 2 lines instead of truncating) */}
@@ -1481,6 +1946,37 @@ export default function DuelScreen() {
                                 {opponent && !opponent.connected ? " (RECONNECTING...)" : ""}
                             </Text>
                         </View>
+                    </View>
+
+                    {/* Emote bar: the only in-duel chat, a fixed allowlist.
+                        Dimmed during the 2s server rate-limit window so a press
+                        is never silently swallowed. */}
+                    <View
+                        style={{
+                            flexDirection: "row",
+                            justifyContent: "center",
+                            gap: spacing.xs,
+                            marginTop: spacing.sm,
+                            opacity: emoteCooldown ? 0.4 : 1,
+                        }}
+                    >
+                        {EMOTE_ALLOWLIST.map((emoji) => (
+                            <TouchableOpacity
+                                key={emoji}
+                                onPress={() => handleEmotePress(emoji)}
+                                disabled={emoteCooldown}
+                                style={{
+                                    backgroundColor: colors.white,
+                                    borderWidth: 2,
+                                    borderColor: colors.black,
+                                    borderRadius: 14,
+                                    paddingHorizontal: 6,
+                                    paddingVertical: 2,
+                                }}
+                            >
+                                <Text style={{ fontSize: 16 }}>{emoji}</Text>
+                            </TouchableOpacity>
+                        ))}
                     </View>
                 </View>
 
@@ -1823,6 +2319,226 @@ export default function DuelScreen() {
                                       : "🤝 IT'S CURRENTLY A TIE! SO CLOSE!"}
                             </Text>
                         </View>
+                    </View>
+                ) : activeGameType === "sudoku" ? (
+                    <View style={{ flex: 1, justifyContent: "center", alignItems: "center", paddingBottom: spacing.xl }}>
+                        {!sudokuState ? (
+                            <View
+                                style={{
+                                    backgroundColor: colors.white,
+                                    borderWidth: layout.cardBorderWidth,
+                                    borderColor: colors.black,
+                                    borderRadius: layout.borderRadius.xl,
+                                    paddingVertical: spacing.xl,
+                                    paddingHorizontal: spacing.md,
+                                    width: "100%",
+                                    minHeight: winHeight < 700 ? 120 : 180,
+                                    justifyContent: "center",
+                                    alignItems: "center",
+                                    gap: spacing.md,
+                                }}
+                            >
+                                <ActivityIndicator size="large" color={colors.black} />
+                                <Text style={{ fontFamily: "Anton_400Regular", fontSize: 22, color: colors.black, textAlign: "center" }}>
+                                    LOADING PUZZLE...
+                                </Text>
+                            </View>
+                        ) : sudokuState.completed ? (
+                            <View style={{ alignItems: "center", width: "100%" }}>
+                                <Animated.View entering={zoomInEntering300} style={{ alignItems: "center", marginBottom: spacing.xl }}>
+                                    <View
+                                        style={{
+                                            width: 72,
+                                            height: 72,
+                                            borderRadius: 36,
+                                            backgroundColor: colors.green,
+                                            borderWidth: layout.cardBorderWidth,
+                                            borderColor: colors.black,
+                                            justifyContent: "center",
+                                            alignItems: "center",
+                                            marginBottom: spacing.sm,
+                                            shadowColor: colors.black,
+                                            shadowOffset: { width: 4, height: 4 },
+                                            shadowOpacity: 1,
+                                            shadowRadius: 0,
+                                        }}
+                                    >
+                                        <Text style={{ fontSize: 36 }}>🏁</Text>
+                                    </View>
+                                    <Text style={{ fontFamily: "Anton_400Regular", fontSize: 28, color: colors.black, textAlign: "center" }}>
+                                        YOU SOLVED ALL {sudokuState.puzzlesTotal} PUZZLES!
+                                    </Text>
+                                    <Text style={{ fontFamily: "Anton_400Regular", fontSize: 16, color: colors.black + "80", textAlign: "center", marginTop: 4 }}>
+                                        WAITING FOR OPPONENT TO FINISH... ⏳
+                                    </Text>
+                                </Animated.View>
+
+                                <View
+                                    style={{
+                                        width: "100%",
+                                        maxWidth: 400,
+                                        backgroundColor: colors.black,
+                                        borderWidth: layout.cardBorderWidth,
+                                        borderColor: colors.black,
+                                        borderRadius: layout.borderRadius.xl,
+                                        padding: spacing.lg,
+                                        shadowColor: colors.purple,
+                                        shadowOffset: { width: 6, height: 6 },
+                                        shadowOpacity: 1,
+                                        shadowRadius: 0,
+                                    }}
+                                >
+                                    <Text style={{ fontFamily: "Anton_400Regular", fontSize: 18, color: colors.green, textAlign: "center", marginBottom: spacing.md, letterSpacing: 1 }}>
+                                        🤝 LIVE SCORE CHECK
+                                    </Text>
+                                    <View style={{ flexDirection: "row", justifyContent: "space-between", marginBottom: spacing.sm }}>
+                                        <Text style={{ fontFamily: "Anton_400Regular", fontSize: 15, color: colors.green }}>
+                                            YOU (DONE ✅)
+                                        </Text>
+                                        <Text style={{ fontFamily: "Anton_400Regular", fontSize: 15, color: colors.white }}>
+                                            {score} PTS
+                                        </Text>
+                                    </View>
+                                    <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+                                        <Text style={{ fontFamily: "Anton_400Regular", fontSize: 15, color: colors.purple }}>
+                                            {oppDisplayedName} (SOLVING... 🧠)
+                                        </Text>
+                                        <Text style={{ fontFamily: "Anton_400Regular", fontSize: 15, color: colors.white }}>
+                                            {oppDisplayedScore} PTS
+                                        </Text>
+                                    </View>
+                                </View>
+                            </View>
+                        ) : (
+                            <View style={{ width: "100%", maxWidth: 360, alignItems: "center" }}>
+                                <View
+                                    style={{
+                                        backgroundColor: colors.green,
+                                        borderWidth: layout.cardBorderWidth,
+                                        borderColor: colors.black,
+                                        borderRadius: layout.borderRadius.pill,
+                                        paddingVertical: spacing.sm,
+                                        paddingHorizontal: spacing.lg,
+                                        marginBottom: spacing.md,
+                                        shadowColor: colors.black,
+                                        shadowOffset: { width: 4, height: 4 },
+                                        shadowOpacity: 1,
+                                        shadowRadius: 0,
+                                        elevation: 4,
+                                    }}
+                                >
+                                    <Text style={{ fontFamily: "Anton_400Regular", fontSize: 20, color: colors.black, textAlign: "center" }}>
+                                        {`PUZZLE ${sudokuState.puzzleIndex + 1}/${sudokuState.puzzlesTotal}`}
+                                    </Text>
+                                </View>
+
+                                <View
+                                    style={{
+                                        width: "100%",
+                                        backgroundColor: colors.white,
+                                        borderWidth: layout.cardBorderWidth,
+                                        borderColor: colors.black,
+                                        borderRadius: layout.borderRadius.xl,
+                                        overflow: "hidden",
+                                        shadowColor: colors.black,
+                                        shadowOffset: { width: 5, height: 5 },
+                                        shadowOpacity: 1,
+                                        shadowRadius: 0,
+                                        elevation: 4,
+                                    }}
+                                >
+                                    {[0, 1, 2, 3].map((row) => (
+                                        <View key={row} style={{ flexDirection: "row" }}>
+                                            {[0, 1, 2, 3].map((col) => {
+                                                const cellIndex = row * 4 + col;
+                                                const given = sudokuState.givens[cellIndex] ?? null;
+                                                const filled = sudokuState.board[cellIndex] ?? null;
+                                                const isSelected = sudokuSelectedCell === cellIndex;
+                                                const isWrongFlash = sudokuWrongCell === cellIndex;
+                                                const isFlash = sudokuFlashCells.includes(cellIndex);
+                                                const disabled = given !== null || filled !== null;
+                                                return (
+                                                    <TouchableOpacity
+                                                        key={cellIndex}
+                                                        activeOpacity={0.85}
+                                                        disabled={disabled}
+                                                        onPress={() => handleSudokuCellPress(cellIndex)}
+                                                        style={{
+                                                            flex: 1,
+                                                            aspectRatio: 1,
+                                                            justifyContent: "center",
+                                                            alignItems: "center",
+                                                            // Givens share the normal cell fill — distinguished only
+                                                            // typographically below, never a dark fill.
+                                                            backgroundColor: isFlash
+                                                                ? colors.green
+                                                                : isWrongFlash
+                                                                  ? colors.wrong
+                                                                  : isSelected
+                                                                    ? colors.yellow
+                                                                    : colors.white,
+                                                            borderRightWidth: col === 1 ? 3 : 1,
+                                                            borderBottomWidth: row === 1 ? 3 : 1,
+                                                            borderColor: colors.black,
+                                                        }}
+                                                    >
+                                                        <Text
+                                                            style={{
+                                                                fontFamily: "Anton_400Regular",
+                                                                fontSize: 36,
+                                                                lineHeight: 40,
+                                                                // Givens: same white cell, muted bold text.
+                                                                // Player-filled and selected digits stay full black.
+                                                                color:
+                                                                    given !== null
+                                                                        ? colors.black + "99"
+                                                                        : colors.black,
+                                                                fontWeight: given !== null ? "700" : "400",
+                                                            }}
+                                                        >
+                                                            {filled ?? given ?? ""}
+                                                        </Text>
+                                                    </TouchableOpacity>
+                                                );
+                                            })}
+                                        </View>
+                                    ))}
+                                </View>
+
+                                <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.lg, width: "100%" }}>
+                                    {[1, 2, 3, 4].map((n) => (
+                                        <TouchableOpacity
+                                            key={n}
+                                            activeOpacity={0.85}
+                                            disabled={sudokuSelectedCell === null}
+                                            onPress={() => handleSudokuNumberPress(n)}
+                                            style={{
+                                                flex: 1,
+                                                paddingVertical: spacing.md,
+                                                backgroundColor: sudokuSelectedCell === null ? colors.offwhite : colors.purple,
+                                                borderWidth: layout.cardBorderWidth,
+                                                borderColor: colors.black,
+                                                borderRadius: layout.borderRadius.lg,
+                                                alignItems: "center",
+                                                shadowColor: colors.black,
+                                                shadowOffset: { width: 3, height: 3 },
+                                                shadowOpacity: sudokuSelectedCell === null ? 0 : 1,
+                                                shadowRadius: 0,
+                                                elevation: sudokuSelectedCell === null ? 0 : 2,
+                                            }}
+                                        >
+                                            <Text style={{ fontFamily: "Anton_400Regular", fontSize: 30, color: colors.black }}>
+                                                {n}
+                                            </Text>
+                                        </TouchableOpacity>
+                                    ))}
+                                </View>
+
+                                <Text style={{ fontFamily: "Anton_400Regular", fontSize: 12, color: colors.black + "70", marginTop: spacing.md, textAlign: "center" }}>
+                                    TAP A CELL, THEN A NUMBER · ROW OR BOX = +25
+                                </Text>
+                            </View>
+                        )}
                     </View>
                 ) : !currentQuestion ? (
                     <View style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>

@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
+import { isGameType, type GameType } from "../../../shared/protocol";
 import {
   errorResponse,
   generateRoomCode,
@@ -7,7 +8,7 @@ import {
   parseJsonBody,
 } from "../utils/http";
 
-export type QuickMatchGameType = "math" | "tug";
+export type QuickMatchGameType = GameType;
 
 export interface JoinQueueInput {
   profileId: string;
@@ -40,10 +41,6 @@ export interface LeaveQueueResult {
 }
 
 const QUEUE_TTL_MS = 25_000;
-
-function isQuickMatchGameType(value: unknown): value is QuickMatchGameType {
-  return value === "math" || value === "tug";
-}
 
 export class MatchmakerDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -168,9 +165,9 @@ export class MatchmakerDO extends DurableObject<Env> {
           : "green";
       const gameType = body.gameType;
 
-      if (!profileId || !name || !isQuickMatchGameType(gameType)) {
+      if (!profileId || !name || !isGameType(gameType)) {
         return errorResponse(
-          "profileId, name, and valid gameType ('math' | 'tug') are required",
+          "profileId, name, and valid gameType are required",
           400,
         );
       }

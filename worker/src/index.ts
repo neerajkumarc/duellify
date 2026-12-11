@@ -1,11 +1,13 @@
 import { extractBearerToken, verifyToken } from "./auth";
 import type { Env } from "./env";
+import { handleDailyRoute } from "./routes/daily";
 import { handleFriendsRoute } from "./routes/friends";
 import { handleLeaderboardRoute } from "./routes/leaderboard";
 import { handleProfilesRoute } from "./routes/profiles";
 import { handleQuizRoute } from "./routes/quiz";
 import { handleRoomsRoute } from "./routes/rooms";
 import { buildCorsHeaders, errorResponse, jsonResponse } from "./utils/http";
+import { logEvent } from "./utils/log";
 
 export { DuelRoom } from "./durable-objects/DuelRoom";
 export { MatchmakerDO } from "./durable-objects/MatchmakerDO";
@@ -48,6 +50,7 @@ async function routeApiRequest(
     handleRoomsRoute,
     handleFriendsRoute,
     handleQuizRoute,
+    handleDailyRoute,
   ];
 
   for (const handler of handlers) {
@@ -184,7 +187,10 @@ export default {
         const response = await routeApiRequest(request, env, url);
         return withCors(response, request, env);
       } catch (err) {
-        console.error("Unhandled API error:", err);
+        logEvent("api_error", {
+          path: url.pathname,
+          message: err instanceof Error ? err.message : String(err),
+        });
         return withCors(errorResponse("Internal server error", 500), request, env);
       }
     }
@@ -193,7 +199,10 @@ export default {
       try {
         return await routeWebSocketRequest(request, env, url);
       } catch (err) {
-        console.error("Unhandled WebSocket error:", err);
+        logEvent("ws_error", {
+          path: url.pathname,
+          message: err instanceof Error ? err.message : String(err),
+        });
         return errorResponse("Internal server error", 500);
       }
     }

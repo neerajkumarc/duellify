@@ -93,6 +93,150 @@ describe("profiles, search, and leaderboard", () => {
     expect(missingRes.status).toBe(404);
   });
 
+  it("GET /api/profiles/:id returns ratings + recentMatches (perspective scores, opponent names, newest first)", async () => {
+    const { profile: target } = await createTestProfile("ProfileTarget");
+    const { profile: opponent } = await createTestProfile("ProfileOpponent");
+    const { profile: viewer, token: viewerToken } = await createTestProfile("ProfileViewer");
+    const now = Date.now();
+
+    // Per-mode ratings, inserted out of order to prove rating DESC ordering.
+    for (const [gameType, rating, wins, losses] of [
+      ["flags", 1050, 3, 1],
+      ["math", 1200, 5, 2],
+      ["quiz", 900, 1, 4],
+    ] as const) {
+      await env.DB.prepare(
+        `INSERT INTO player_ratings (profile_id, game_type, rating, wins, losses, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)`
+      )
+        .bind(target.id, gameType, rating, wins, losses, now)
+        .run();
+    }
+
+    // Older: target is player2 and wins 5-3 in math.
+    await env.DB.prepare(
+      `INSERT INTO matches (id, room_id, game_type, player1_id, player2_id, winner_id, p1_score, p2_score, reason, finished_at)
+       VALUES ('m-old', 'room-old', 'math', ?1, ?2, ?2, 3, 5, 'timeout', ?3)`
+    )
+      .bind(opponent.id, target.id, now - 2000)
+      .run();
+
+    // Newer: target is player1 and loses 2-4 in flags.
+    await env.DB.prepare(
+      `INSERT INTO matches (id, room_id, game_type, player1_id, player2_id, winner_id, p1_score, p2_score, reason, finished_at)
+       VALUES ('m-new', 'room-new', 'flags', ?1, ?2, ?3, 2, 4, 'timeout', ?4)`
+    )
+      .bind(target.id, opponent.id, opponent.id, now - 1000)
+      .run();
+
+    // Newest overall but does not involve the target — must be excluded.
+    await env.DB.prepare(
+      `INSERT INTO matches (id, room_id, game_type, player1_id, player2_id, winner_id, p1_score, p2_score, reason, finished_at)
+       VALUES ('m-other', 'room-other', 'tug', ?1, ?2, ?1, 9, 0, 'tug_win', ?3)`
+    )
+      .bind(opponent.id, viewer.id, now)
+      .run();
+
+    const res = await apiFetch(`/api/profiles/${encodeURIComponent(target.id)}`, {
+      headers: authHeaders(viewerToken),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      profile: { id: string; name: string };
+      ratings: Array<{ gameType: string; rating: number; wins: number; losses: number }>;
+      recentMatches: Array<{
+        id: string;
+        gameType: string;
+        opponentId: string;
+        opponentName: string | null;
+        myScore: number;
+        opponentScore: number;
+        winnerId: string | null;
+        reason: string;
+        finishedAt: number;
+      }>;
+    };
+
+    expect(body.profile.id).toBe(target.id);
+    expect(body.ratings).toEqual([
+      { gameType: "math", rating: 1200, wins: 5, losses: 2 },
+      { gameType: "flags", rating: 1050, wins: 3, losses: 1 },
+      { gameType: "quiz", rating: 900, wins: 1, losses: 4 },
+    ]);
+
+    expect(body.recentMatches.map((m) => m.id)).toEqual(["m-new", "m-old"]);
+    expect(body.recentMatches[0]).toMatchObject({
+      gameType: "flags",
+      opponentId: opponent.id,
+      opponentName: "ProfileOpponent",
+      myScore: 2,
+      opponentScore: 4,
+      winnerId: opponent.id,
+      reason: "timeout",
+      finishedAt: now - 1000,
+    });
+    expect(body.recentMatches[1]).toMatchObject({
+      gameType: "math",
+      opponentId: opponent.id,
+      opponentName: "ProfileOpponent",
+      myScore: 5,
+      opponentScore: 3,
+      winnerId: target.id,
+    });
+
+    // No-token -> 401, unknown id -> 404 (also covered above, kept explicit).
+    expect((await apiFetch(`/api/profiles/${encodeURIComponent(target.id)}`)).status).toBe(401);
+    expect(
+      (
+        await apiFetch("/api/profiles/does-not-exist", {
+          headers: authHeaders(viewerToken),
+        })
+      ).status
+    ).toBe(404);
+  });
+
+  it("paginates recentMatches in pages of 10 via matchesOffset with hasMoreMatches", async () => {
+    const { profile: target } = await createTestProfile("PagedTarget");
+    const { profile: opponent } = await createTestProfile("PagedOpponent");
+    const { token: viewerToken } = await createTestProfile("PagedViewer");
+    const now = Date.now();
+
+    // 12 matches, m0 newest ... m11 oldest.
+    for (let i = 0; i < 12; i++) {
+      await env.DB.prepare(
+        `INSERT INTO matches (id, room_id, game_type, player1_id, player2_id, winner_id, p1_score, p2_score, reason, finished_at)
+         VALUES (?1, ?2, 'math', ?3, ?4, ?3, 5, 1, 'timeout', ?5)`
+      )
+        .bind(`m${i}`, `room-${i}`, target.id, opponent.id, now - i * 1000)
+        .run();
+    }
+
+    const first = await apiFetch(`/api/profiles/${encodeURIComponent(target.id)}`, {
+      headers: authHeaders(viewerToken),
+    });
+    expect(first.status).toBe(200);
+    const firstBody = (await first.json()) as {
+      recentMatches: Array<{ id: string }>;
+      hasMoreMatches: boolean;
+    };
+    expect(firstBody.recentMatches.map((m) => m.id)).toEqual([
+      "m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9",
+    ]);
+    expect(firstBody.hasMoreMatches).toBe(true);
+
+    const second = await apiFetch(
+      `/api/profiles/${encodeURIComponent(target.id)}?matchesOffset=10`,
+      { headers: authHeaders(viewerToken) }
+    );
+    expect(second.status).toBe(200);
+    const secondBody = (await second.json()) as {
+      recentMatches: Array<{ id: string }>;
+      hasMoreMatches: boolean;
+    };
+    expect(secondBody.recentMatches.map((m) => m.id)).toEqual(["m10", "m11"]);
+    expect(secondBody.hasMoreMatches).toBe(false);
+  });
+
   it("rejects stat mutations on PATCH /api/profiles/me", async () => {
     const { token } = await createTestProfile("StatTester");
 

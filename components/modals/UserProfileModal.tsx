@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { View, Text, Modal, StyleSheet } from "react-native";
+import { View, Text, Modal, StyleSheet, ScrollView } from "react-native";
 import { colors, layout, spacing , overlay } from "../../constants/theme";
-import { getProfileById, type Profile } from "../../lib/api";
+import { getProfileById, type ProfileDetail } from "../../lib/api";
 import type { PresenceStatus } from "../../lib/realtime";
 import { CTAButton } from "../ui/Button";
+import { ProfileStats } from "../ui/ProfileStats";
 
 export interface UserProfileModalUser {
   id: string;
@@ -39,20 +40,20 @@ export function UserProfileModal({
   // list entries (friends/leaderboard/search) can be stale from before the
   // player's last match, which made this modal show a permanent 0W/0L.
   const selectedUserId = selectedUser?.id;
-  const [freshProfile, setFreshProfile] = useState<Profile | null>(null);
+  const [freshDetail, setFreshDetail] = useState<ProfileDetail | null>(null);
   const [statsLoading, setStatsLoading] = useState(false);
 
   useEffect(() => {
     if (!visible || !selectedUserId) return;
     let cancelled = false;
-    setFreshProfile(null);
+    setFreshDetail(null);
     setStatsLoading(true);
     getProfileById(selectedUserId)
-      .then((profile) => {
-        if (!cancelled) setFreshProfile(profile);
+      .then((detail) => {
+        if (!cancelled) setFreshDetail(detail);
       })
       .catch(() => {
-        if (!cancelled) setFreshProfile(null);
+        if (!cancelled) setFreshDetail(null);
       })
       .finally(() => {
         if (!cancelled) setStatsLoading(false);
@@ -67,16 +68,8 @@ export function UserProfileModal({
   const avatarColorHex =
     (colors[selectedUser.avatarColor as keyof typeof colors] as string | undefined) ??
     colors.purple;
+  const freshProfile = freshDetail?.profile;
   const displayName = freshProfile?.name ?? selectedUser.name;
-  const wins = freshProfile?.wins ?? selectedUser.wins;
-  const losses = freshProfile?.losses ?? selectedUser.losses;
-  const streakCount = freshProfile?.streakCount ?? 0;
-  const totalGames = (wins ?? 0) + (losses ?? 0);
-  const winRate =
-    totalGames > 0 && wins !== undefined ? Math.round((wins / totalGames) * 100) : null;
-
-  const formatStat = (value: number | undefined) =>
-    value !== undefined ? String(value) : statsLoading ? "…" : "—";
 
   const getStatusColor = (status?: string) => {
     switch (status) {
@@ -136,12 +129,7 @@ export function UserProfileModal({
             </Text>
           </View>
 
-          <Text
-            style={styles.userModalName}
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            minimumFontScale={0.65}
-          >
+          <Text style={styles.userModalName} numberOfLines={1}>
             {displayName}
           </Text>
 
@@ -151,24 +139,20 @@ export function UserProfileModal({
             <Text style={styles.userStatusText}>{getStatusLabel(selectedUser.status)}</Text>
           </View>
 
-          {/* Stats: two mini-cards */}
-          <View style={styles.statsRow}>
-            <View style={[styles.statCard, { backgroundColor: colors.green }]}>
-              <Text style={styles.statLabel}>WINS 🏆</Text>
-              <Text style={styles.statValue}>{formatStat(wins)}</Text>
-            </View>
-            <View style={[styles.statCard, { backgroundColor: colors.offwhite }]}>
-              <Text style={[styles.statLabel, { color: colors.black + "80" }]}>LOSSES 💀</Text>
-              <Text style={styles.statValue}>{formatStat(losses)}</Text>
-            </View>
-          </View>
-
-          {totalGames > 0 && winRate !== null && (
-            <Text style={styles.statsSummary}>
-              {totalGames} {totalGames === 1 ? "GAME" : "GAMES"} · {winRate}% WIN RATE
-              {streakCount > 0 ? ` · 🔥 ${streakCount}-DAY STREAK` : ""}
-            </Text>
-          )}
+          <ScrollView
+            style={styles.scroll}
+            contentContainerStyle={styles.scrollContent}
+            showsVerticalScrollIndicator={false}
+          >
+          <ProfileStats
+            detail={freshDetail}
+            loading={statsLoading}
+            viewedUserId={selectedUser.id}
+            fallbackWins={selectedUser.wins}
+            fallbackLosses={selectedUser.losses}
+            compact
+          />
+          </ScrollView>
 
           {/* Action Rows */}
           <View style={{ width: "100%", gap: spacing.sm, marginTop: spacing.md }}>
@@ -270,6 +254,7 @@ const styles = StyleSheet.create({
     paddingBottom: spacing.lg,
     width: "100%",
     maxWidth: 480,
+    maxHeight: "92%",
     alignItems: "center",
     overflow: "hidden",
     shadowColor: colors.black,
@@ -317,9 +302,11 @@ const styles = StyleSheet.create({
   userModalName: {
     fontFamily: "Anton_400Regular",
     fontSize: 27,
+    lineHeight: 34,
     color: colors.black,
     textAlign: "center",
     textTransform: "uppercase",
+    marginTop: spacing.sm,
     marginBottom: spacing.sm,
   },
   userStatusTag: {
@@ -351,45 +338,13 @@ const styles = StyleSheet.create({
     letterSpacing: 1.5,
     color: colors.black,
   },
-  statsRow: {
-    flexDirection: "row",
-    gap: spacing.sm,
+  scroll: {
     width: "100%",
+    flexShrink: 1,
   },
-  statCard: {
-    flex: 1,
-    borderWidth: layout.cardBorderWidth,
-    borderColor: colors.black,
-    borderRadius: layout.borderRadius.lg,
-    paddingVertical: spacing.md,
-    paddingHorizontal: spacing.md,
-    flexDirection: "row",
+  scrollContent: {
     alignItems: "center",
-    justifyContent: "space-between",
-    shadowColor: colors.black,
-    shadowOffset: { width: 3, height: 3 },
-    shadowOpacity: 1,
-    shadowRadius: 0,
-    elevation: 3,
-  },
-  statLabel: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 14,
-    color: colors.black,
-    letterSpacing: 0.5,
-  },
-  statValue: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 28,
-    color: colors.black,
-  },
-  statsSummary: {
-    fontFamily: "Anton_400Regular",
-    fontSize: 12,
-    letterSpacing: 1,
-    color: colors.black + "70",
-    textAlign: "center",
-    marginTop: spacing.sm,
+    paddingBottom: spacing.xs,
   },
   selfBanner: {
     backgroundColor: colors.green + "15",

@@ -2,8 +2,17 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
 import { generateQuestion, roomIdToSeed } from "../../../shared/math";
 import {
+  SUDOKU_CELLS,
+  SUDOKU_PUZZLES_PER_MATCH,
+  SUDOKU_SIZE,
+  applySudokuMove,
+  generateSudokuPuzzle,
+} from "../../../shared/sudoku";
+import {
   FLAG_QUESTION_COUNT,
   MODE_DURATION_MS,
+  isEmote,
+  isGameType,
   type DuelClientMessage,
   type DuelPlayerSnapshot,
   type DuelServerMessage,
@@ -12,10 +21,12 @@ import {
   type MatchEndReason,
   type QuestionPayload,
   type RematchState,
+  type SudokuState,
   type TttSnapshot,
   type RoomPhase,
 } from "../../../shared/protocol";
 import { generateFlagQuestions } from "../../../shared/flags";
+import { computeAnswerOutcome, matchesOption } from "../../../shared/scoring";
 import {
   applyMove as applyTttMove,
   createBoard as createTttBoard,
@@ -28,6 +39,8 @@ import {
   computeUpdatedPlayerStats,
 } from "../utils/streaks";
 import { errorResponse, jsonResponse, parseJsonBody } from "../utils/http";
+import { computeElo } from "../utils/elo";
+import { logEvent } from "../utils/log";
 
 const COUNTDOWN_MS = 3_000;
 const ANSWER_GRACE_MS = 250;
@@ -43,6 +56,7 @@ const DEFAULT_TTT_ROUNDS = 3;
 const DEFAULT_QUIZ_TOPIC = "General Knowledge";
 const REMATCH_SEED_PRIME = 7919;
 const SEED_MODULUS = 2147483647;
+const EMOTE_RATE_LIMIT_MS = 2_000;
 
 type AlarmKind = "start" | "abandon" | "timeout" | "cleanup";
 
@@ -68,6 +82,7 @@ type RoomMetaRow = {
   final_scores_json: string | null;
   next_alarm_at: number | null;
   next_alarm_kind: string | null;
+  ranked: number;
 };
 
 type PlayerRow = {
@@ -85,6 +100,7 @@ type PlayerRow = {
   last_answer_at: number;
   tz_offset_minutes: number;
   rematch_state: string;
+  last_emote_at: number;
 };
 
 type QuizQuestionRow = {
@@ -106,6 +122,12 @@ type TttStateRow = {
   round_draw: number;
 };
 
+type SudokuProgressRow = {
+  profile_id: string;
+  puzzle_index: number;
+  board_json: string;
+};
+
 type D1ProfileStatsRow = {
   id: string;
   wins: number;
@@ -118,10 +140,6 @@ interface SocketAttachment {
   profileId: string;
   name: string;
   avatarColor: string;
-}
-
-function isValidGameType(value: unknown): value is GameType {
-  return value === "math" || value === "tug" || value === "quiz" || value === "flags" || value === "ttt";
 }
 
 function clampTttRounds(value: unknown, fallback: number): number {
@@ -166,7 +184,7 @@ function resolveConfig(
   meta: RoomMetaRow,
   msg: { gameType?: unknown; quizTopic?: unknown; questionCount?: unknown },
 ): { nextGameType: GameType; nextTopic: string; nextCount: number } {
-  const nextGameType: GameType = isValidGameType(msg.gameType)
+  const nextGameType: GameType = isGameType(msg.gameType)
     ? msg.gameType
     : (meta.game_type as GameType);
   let nextCount: number;
@@ -188,10 +206,14 @@ function resolveConfig(
     // old 15–30 selector could be exhausted by the faster player. The pool
     // size is not configurable; the timer ends the match.
     nextCount = FLAG_QUESTION_COUNT;
+  } else if (nextGameType === "sudoku") {
+    // Exactly 3 puzzles per match; question_count carries the puzzle total.
+    nextCount = SUDOKU_PUZZLES_PER_MATCH;
   } else if (msg.questionCount !== undefined) {
     nextCount = clampQuestionCount(msg.questionCount, meta.question_count);
-  } else if (meta.game_type === "ttt") {
-    // Switching away from ttt: meta.question_count holds rounds, not questions.
+  } else if (meta.game_type === "ttt" || meta.game_type === "sudoku") {
+    // Switching away from a fixed-count mode: meta.question_count holds
+    // rounds/puzzles, not quiz questions.
     nextCount = MIN_QUIZ_QUESTIONS;
   } else {
     nextCount = meta.question_count;
@@ -233,6 +255,7 @@ export async function initializeDuelRoom(
     gameType?: GameType;
     quizTopic?: string;
     questionCount?: number;
+    ranked?: boolean;
   },
 ): Promise<void> {
   try {
@@ -286,7 +309,8 @@ export class DuelRoom extends DurableObject<Env> {
         end_reason TEXT,
         final_scores_json TEXT,
         next_alarm_at INTEGER,
-        next_alarm_kind TEXT
+        next_alarm_kind TEXT,
+        ranked INTEGER NOT NULL DEFAULT 0
       );
 
       CREATE TABLE IF NOT EXISTS players (
@@ -303,7 +327,8 @@ export class DuelRoom extends DurableObject<Env> {
         question_index INTEGER NOT NULL,
         last_answer_at INTEGER NOT NULL,
         tz_offset_minutes INTEGER NOT NULL DEFAULT 0,
-        rematch_state TEXT NOT NULL DEFAULT 'none'
+        rematch_state TEXT NOT NULL DEFAULT 'none',
+        last_emote_at INTEGER NOT NULL DEFAULT 0
       );
 
       CREATE TABLE IF NOT EXISTS questions (
@@ -325,8 +350,27 @@ export class DuelRoom extends DurableObject<Env> {
         round_draw INTEGER NOT NULL DEFAULT 0
       );
 
+      CREATE TABLE IF NOT EXISTS sudoku_progress (
+        profile_id TEXT PRIMARY KEY,
+        puzzle_index INTEGER NOT NULL,
+        board_json TEXT NOT NULL
+      );
+
     `);
+    // Existing rooms predate these columns: CREATE TABLE IF NOT EXISTS does
+    // not add them, so migrate guarded.
+    this.ensureColumn("players", "last_emote_at", "last_emote_at INTEGER NOT NULL DEFAULT 0");
+    this.ensureColumn("room_meta", "ranked", "ranked INTEGER NOT NULL DEFAULT 0");
     this.schemaReady = true;
+  }
+
+  private ensureColumn(table: string, column: string, ddl: string): void {
+    const columns = this.ctx.storage.sql
+      .exec<{ name: string }>(`PRAGMA table_info(${table})`)
+      .toArray();
+    if (!columns.some((c) => c.name === column)) {
+      this.ctx.storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
+    }
   }
 
   private getRoomMeta(): RoomMetaRow | null {
@@ -557,6 +601,87 @@ export class DuelRoom extends DurableObject<Env> {
     this.broadcast({ type: "ttt_state", ttt, serverTime: now });
   }
 
+  private emptySudokuBoard(): Array<number | null> {
+    return new Array<number | null>(SUDOKU_CELLS).fill(null);
+  }
+
+  private parseSudokuBoard(boardJson: string): Array<number | null> {
+    try {
+      const parsed = JSON.parse(boardJson) as unknown;
+      if (Array.isArray(parsed)) {
+        const board = this.emptySudokuBoard();
+        for (let i = 0; i < SUDOKU_CELLS; i++) {
+          const value = parsed[i];
+          board[i] =
+            typeof value === "number" &&
+            Number.isInteger(value) &&
+            value >= 1 &&
+            value <= 4
+              ? value
+              : null;
+        }
+        return board;
+      }
+    } catch {
+      // fall through to empty board
+    }
+    return this.emptySudokuBoard();
+  }
+
+  private getSudokuProgress(profileId: string): SudokuProgressRow | null {
+    const rows = this.ctx.storage.sql
+      .exec<SudokuProgressRow>(
+        "SELECT * FROM sudoku_progress WHERE profile_id = ?1",
+        profileId,
+      )
+      .toArray();
+    return rows[0] ?? null;
+  }
+
+  private resetSudokuProgress(): void {
+    this.ctx.storage.sql.exec("DELETE FROM sudoku_progress");
+    const empty = JSON.stringify(this.emptySudokuBoard());
+    for (const p of this.getPlayers()) {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO sudoku_progress (profile_id, puzzle_index, board_json)
+         VALUES (?1, 0, ?2)`,
+        p.profile_id,
+        empty,
+      );
+    }
+  }
+
+  private buildSudokuState(
+    meta: RoomMetaRow,
+    player: PlayerRow,
+  ): SudokuState | null {
+    const progress = this.getSudokuProgress(player.profile_id);
+    if (!progress) return null;
+    const puzzleIndex = Math.min(
+      SUDOKU_PUZZLES_PER_MATCH - 1,
+      Math.max(0, Math.trunc(progress.puzzle_index)),
+    );
+    const puzzle = generateSudokuPuzzle(puzzleIndex, meta.seed);
+    return {
+      puzzleIndex,
+      givens: puzzle.givens,
+      board: this.parseSudokuBoard(progress.board_json),
+      puzzlesTotal: SUDOKU_PUZZLES_PER_MATCH,
+      completed: player.questions_answered >= SUDOKU_PUZZLES_PER_MATCH,
+    };
+  }
+
+  private sendSudokuState(
+    ws: WebSocket,
+    meta: RoomMetaRow,
+    player: PlayerRow,
+    now: number,
+  ): void {
+    const state = this.buildSudokuState(meta, player);
+    if (!state) return;
+    this.send(ws, { type: "sudoku_state", ...state, serverTime: now });
+  }
+
   private broadcastScoreUpdate(now: number): void {
     const players = this.getPlayers();
     this.broadcast({
@@ -578,7 +703,7 @@ export class DuelRoom extends DurableObject<Env> {
     index: number,
     includeNext = true,
   ): QuestionPayload | null {
-    if (meta.game_type === "ttt") {
+    if (meta.game_type === "ttt" || meta.game_type === "sudoku") {
       return null;
     }
     if (isStoredQuestionMode(meta.game_type) && index >= meta.question_count) {
@@ -792,14 +917,15 @@ export class DuelRoom extends DurableObject<Env> {
     quizTopic: string,
     questionCount: number,
     now: number,
+    ranked = false,
   ): RoomMetaRow {
     const seed = roomIdToSeed(roomId) || 1;
     this.ctx.storage.sql.exec(
       `INSERT INTO room_meta (
         id, room_id, host_profile_id, game_type, phase, quiz_topic,
         question_count, seed, rematch_count, started_at, ends_at,
-        created_at, last_activity_at, stats_persisted, is_generating
-      ) VALUES (1, ?1, ?2, ?3, 'lobby', ?4, ?5, ?6, 0, NULL, NULL, ?7, ?7, 0, 0)`,
+        created_at, last_activity_at, stats_persisted, is_generating, ranked
+      ) VALUES (1, ?1, ?2, ?3, 'lobby', ?4, ?5, ?6, 0, NULL, NULL, ?7, ?7, 0, 0, ?8)`,
       roomId,
       hostProfileId,
       gameType,
@@ -807,6 +933,7 @@ export class DuelRoom extends DurableObject<Env> {
       questionCount,
       seed,
       now,
+      ranked ? 1 : 0,
     );
     return this.getRoomMeta()!;
   }
@@ -825,13 +952,14 @@ export class DuelRoom extends DurableObject<Env> {
     gameType?: GameType;
     quizTopic?: string;
     questionCount?: number;
+    ranked?: boolean;
   }): Promise<{ created: boolean }> {
     return this.ctx.blockConcurrencyWhile(async () => {
       this.ensureSchema();
       if (this.getRoomMeta()) {
         return { created: false };
       }
-      const initialGameType: GameType = isValidGameType(input.gameType)
+      const initialGameType: GameType = isGameType(input.gameType)
         ? input.gameType
         : "math";
       this.createRoomMeta(
@@ -843,8 +971,11 @@ export class DuelRoom extends DurableObject<Env> {
           ? clampTttRounds(input.questionCount, DEFAULT_TTT_ROUNDS)
           : initialGameType === "flags"
             ? FLAG_QUESTION_COUNT
-            : clampQuestionCount(input.questionCount, MIN_QUIZ_QUESTIONS),
+            : initialGameType === "sudoku"
+              ? SUDOKU_PUZZLES_PER_MATCH
+              : clampQuestionCount(input.questionCount, MIN_QUIZ_QUESTIONS),
         Date.now(),
+        input.ranked === true,
       );
       await this.scheduleNextAlarm();
       return { created: true };
@@ -860,6 +991,7 @@ export class DuelRoom extends DurableObject<Env> {
         gameType?: unknown;
         quizTopic?: unknown;
         questionCount?: unknown;
+        ranked?: unknown;
       }>(request);
       const roomId =
         typeof body?.roomId === "string" ? body.roomId.trim().toUpperCase() : "";
@@ -871,10 +1003,11 @@ export class DuelRoom extends DurableObject<Env> {
       const result = await this.initializeRoom({
         roomId,
         hostProfileId,
-        gameType: isValidGameType(body.gameType) ? body.gameType : undefined,
+        gameType: isGameType(body.gameType) ? body.gameType : undefined,
         quizTopic: typeof body.quizTopic === "string" ? body.quizTopic : undefined,
         questionCount:
           typeof body.questionCount === "number" ? body.questionCount : undefined,
+        ranked: body.ranked === true,
       });
       return jsonResponse({ ok: true, ...result }, 200);
     }
@@ -951,7 +1084,7 @@ export class DuelRoom extends DurableObject<Env> {
       if (!meta) {
         // Fallback for rooms nobody pre-created via /init (direct socket
         // connect): first connecter hosts, gameType from the connect query.
-        const initialGameType: GameType = isValidGameType(queryGameType)
+        const initialGameType: GameType = isGameType(queryGameType)
           ? queryGameType
           : "math";
         meta = this.createRoomMeta(
@@ -959,7 +1092,11 @@ export class DuelRoom extends DurableObject<Env> {
           profileId,
           initialGameType,
           DEFAULT_QUIZ_TOPIC,
-          initialGameType === "ttt" ? DEFAULT_TTT_ROUNDS : MIN_QUIZ_QUESTIONS,
+          initialGameType === "ttt"
+            ? DEFAULT_TTT_ROUNDS
+            : initialGameType === "sudoku"
+              ? SUDOKU_PUZZLES_PER_MATCH
+              : MIN_QUIZ_QUESTIONS,
           now,
         );
       } else if (meta.phase === "lobby") {
@@ -1027,6 +1164,9 @@ export class DuelRoom extends DurableObject<Env> {
         server,
         this.buildRoomStateMessage(meta, updatedPlayers, currentPlayer, now),
       );
+      if (meta.phase === "playing" && meta.game_type === "sudoku") {
+        this.sendSudokuState(server, meta, currentPlayer, now);
+      }
 
       this.broadcast(
         {
@@ -1119,8 +1259,14 @@ export class DuelRoom extends DurableObject<Env> {
         case "ttt_next_round":
           await this.handleTttNextRound(ws, meta, player, parsed, now);
           break;
+        case "sudoku_move":
+          await this.handleSudokuMove(ws, meta, player, parsed, now);
+          break;
         case "rematch_decline":
           this.handleRematchDecline(ws, meta, player, now);
+          break;
+        case "emote":
+          this.handleEmote(ws, player, parsed, now);
           break;
         case "leave_game":
           await this.handleLeaveGame(ws, meta, player, now);
@@ -1133,6 +1279,33 @@ export class DuelRoom extends DurableObject<Env> {
             now,
           );
       }
+    });
+  }
+
+  private handleEmote(
+    ws: WebSocket,
+    player: PlayerRow,
+    msg: Extract<DuelClientMessage, { type: "emote" }>,
+    now: number,
+  ): void {
+    if (!isEmote(msg.emoji)) {
+      this.sendError(ws, "INVALID_EMOTE", "Unsupported emote", now);
+      return;
+    }
+    if (now - player.last_emote_at < EMOTE_RATE_LIMIT_MS) {
+      // Drop spam silently: an error per suppressed emote would itself spam.
+      return;
+    }
+    this.ctx.storage.sql.exec(
+      "UPDATE players SET last_emote_at = ?1 WHERE profile_id = ?2",
+      now,
+      player.profile_id,
+    );
+    this.broadcast({
+      type: "emote",
+      profileId: player.profile_id,
+      emoji: msg.emoji,
+      serverTime: now,
     });
   }
 
@@ -1188,6 +1361,9 @@ export class DuelRoom extends DurableObject<Env> {
       ws,
       this.buildRoomStateMessage(updatedMeta, updatedPlayers, updatedPlayer, now),
     );
+    if (updatedMeta.phase === "playing" && updatedMeta.game_type === "sudoku") {
+      this.sendSudokuState(ws, updatedMeta, updatedPlayer, now);
+    }
   }
 
   private async handleConfigUpdate(
@@ -1224,7 +1400,7 @@ export class DuelRoom extends DurableObject<Env> {
       );
       return;
     }
-    if (msg.gameType !== undefined && !isValidGameType(msg.gameType)) {
+    if (msg.gameType !== undefined && !isGameType(msg.gameType)) {
       this.sendError(ws, "INVALID_CONFIG", "Invalid gameType", now);
       return;
     }
@@ -1291,7 +1467,7 @@ export class DuelRoom extends DurableObject<Env> {
         );
         return false;
       }
-      if (msg.gameType !== undefined && !isValidGameType(msg.gameType)) {
+      if (msg.gameType !== undefined && !isGameType(msg.gameType)) {
         this.sendError(ws, "INVALID_CONFIG", "Invalid gameType", now);
         return false;
       }
@@ -1373,6 +1549,11 @@ export class DuelRoom extends DurableObject<Env> {
       }
 
       if (!result.ok) {
+        logEvent("quiz_generation_failed", {
+          roomId: meta.room_id,
+          topic: meta.quiz_topic,
+          error: result.error,
+        });
         this.ctx.storage.sql.exec(
           "UPDATE room_meta SET is_generating = 0, last_activity_at = ?1 WHERE id = 1",
           now,
@@ -1447,6 +1628,9 @@ export class DuelRoom extends DurableObject<Env> {
     if (gameType === "ttt") {
       this.resetTttState();
     }
+    if (gameType === "sudoku") {
+      this.resetSudokuProgress();
+    }
 
     this.ctx.storage.sql.exec(
       `UPDATE room_meta
@@ -1472,6 +1656,13 @@ export class DuelRoom extends DurableObject<Env> {
 
     await this.scheduleNextAlarm();
 
+    logEvent("match_started", {
+      roomId: meta.room_id,
+      gameType,
+      seed,
+      rematchCount,
+    });
+
     // Ship question 0 with game_starting (during the countdown) instead of
     // only sending it from the countdown alarm, so both phones hold it before
     // play begins — no "loading question" head start for the faster device.
@@ -1492,6 +1683,19 @@ export class DuelRoom extends DurableObject<Env> {
       firstQuestion,
       serverTime: now,
     });
+
+    if (gameType === "sudoku") {
+      const players = this.getPlayers();
+      for (const ws of this.ctx.getWebSockets()) {
+        const attachment = ws.deserializeAttachment() as SocketAttachment | null;
+        const player = attachment?.profileId
+          ? players.find((p) => p.profile_id === attachment.profileId)
+          : undefined;
+        if (player) {
+          this.sendSudokuState(ws, updatedMeta, player, now);
+        }
+      }
+    }
   }
 
   private async handleAnswer(
@@ -1501,8 +1705,13 @@ export class DuelRoom extends DurableObject<Env> {
     msg: Extract<DuelClientMessage, { type: "answer" }>,
     now: number,
   ): Promise<void> {
-    if (meta.game_type === "ttt") {
-      this.sendError(ws, "INVALID_MODE", "Answers are not valid in ttt mode", now);
+    if (meta.game_type === "ttt" || meta.game_type === "sudoku") {
+      this.sendError(
+        ws,
+        "INVALID_MODE",
+        "Answers are not valid in this mode",
+        now,
+      );
       return;
     }
     if (meta.phase !== "playing") {
@@ -1552,21 +1761,48 @@ export class DuelRoom extends DurableObject<Env> {
       return;
     }
 
-    // Client-authoritative scoring: the phone has already marked this
-    // answer right/wrong locally (correctAnswer ships with the question)
-    // and relays its claimed totals. The server stores + broadcasts them
-    // to the opponent without checking correctness — deliberate tradeoff:
-    // zero server round-trip on the answering phone, at the cost of
-    // cheat-able scores in a friendly game.
-    const claimNum = (v: unknown, fallback: number): number =>
-      typeof v === "number" && Number.isFinite(v) ? Math.trunc(v) : fallback;
-    const newScore = Math.max(0, claimNum(msg.score, player.score));
-    const newStreak = Math.max(0, claimNum(msg.streak, 0));
-    const newPullCount = claimNum(msg.pullCount, player.pull_count);
-    const newQuestionsAnswered = Math.max(
-      player.questions_answered,
-      claimNum(msg.questionsAnswered, player.questions_answered + 1),
+    // Server-authoritative scoring: the phone still paints right/wrong
+    // instantly from the shipped correctAnswer, but the totals the opponent
+    // sees are recomputed here from the question this DO already holds.
+    const question = this.buildQuestionPayload(
+      meta,
+      player.question_index,
+      false,
     );
+    if (!question) {
+      this.sendError(
+        ws,
+        "QUESTION_NOT_FOUND",
+        "Question is no longer available",
+        now,
+      );
+      return;
+    }
+    if (
+      !question.options.some((option) =>
+        matchesOption(option, msg.selectedOption),
+      )
+    ) {
+      this.sendError(
+        ws,
+        "INVALID_OPTION",
+        "Selected option is not part of this question",
+        now,
+      );
+      return;
+    }
+
+    const correct = matchesOption(msg.selectedOption, question.correctAnswer);
+    const outcome = computeAnswerOutcome({
+      correct,
+      isTug: meta.game_type === "tug",
+      state: {
+        score: player.score,
+        streak: player.streak,
+        pullCount: player.pull_count,
+        questionsAnswered: player.questions_answered,
+      },
+    });
     const newQuestionIndex = player.question_index + 1;
 
     this.ctx.storage.sql.exec(
@@ -1578,10 +1814,10 @@ export class DuelRoom extends DurableObject<Env> {
            question_index = ?5,
            last_answer_at = ?6
        WHERE profile_id = ?7`,
-      newScore,
-      newStreak,
-      newPullCount,
-      newQuestionsAnswered,
+      outcome.score,
+      outcome.streak,
+      outcome.pullCount,
+      outcome.questionsAnswered,
       newQuestionIndex,
       now,
       player.profile_id,
@@ -1886,6 +2122,164 @@ export class DuelRoom extends DurableObject<Env> {
     );
 
     this.broadcastTttState(now);
+  }
+
+  private async handleSudokuMove(
+    ws: WebSocket,
+    meta: RoomMetaRow,
+    player: PlayerRow,
+    msg: Extract<DuelClientMessage, { type: "sudoku_move" }>,
+    now: number,
+  ): Promise<void> {
+    if (meta.game_type !== "sudoku") {
+      this.sendError(ws, "INVALID_MODE", "Sudoku moves are only valid in sudoku mode", now);
+      return;
+    }
+    if (meta.phase !== "playing") {
+      this.sendError(ws, "NOT_PLAYING", "Match is not currently playing", now);
+      return;
+    }
+    if (meta.started_at === null || now < meta.started_at) {
+      this.sendError(ws, "MATCH_NOT_STARTED", "Match countdown has not finished", now);
+      return;
+    }
+    if (meta.ends_at !== null && now > meta.ends_at + ANSWER_GRACE_MS) {
+      this.sendError(ws, "TIME_EXPIRED", "Match time has expired", now);
+      return;
+    }
+    if (player.questions_answered >= SUDOKU_PUZZLES_PER_MATCH) {
+      this.sendError(ws, "ALREADY_FINISHED", "All puzzles are already solved", now);
+      return;
+    }
+
+    const progress = this.getSudokuProgress(player.profile_id);
+    if (!progress) {
+      this.sendError(ws, "ROOM_NOT_FOUND", "Sudoku progress does not exist", now);
+      return;
+    }
+
+    const { puzzleIndex, cellIndex, value } = msg;
+    if (
+      typeof puzzleIndex !== "number" ||
+      !Number.isInteger(puzzleIndex) ||
+      puzzleIndex !== progress.puzzle_index
+    ) {
+      this.sendError(ws, "INVALID_PUZZLE_INDEX", "Unexpected puzzleIndex", now);
+      return;
+    }
+    if (
+      typeof cellIndex !== "number" ||
+      !Number.isInteger(cellIndex) ||
+      cellIndex < 0 ||
+      cellIndex >= SUDOKU_CELLS
+    ) {
+      this.sendError(
+        ws,
+        "INVALID_CELL",
+        "cellIndex must be an integer between 0 and 15",
+        now,
+      );
+      return;
+    }
+    if (
+      typeof value !== "number" ||
+      !Number.isInteger(value) ||
+      value < 1 ||
+      value > SUDOKU_SIZE
+    ) {
+      this.sendError(ws, "INVALID_VALUE", "value must be an integer between 1 and 4", now);
+      return;
+    }
+
+    // Re-derived from the room seed (the client derives the same puzzle
+    // locally for instant feedback; this DO stays authoritative for score,
+    // opponent sync and match completion). Scoring is the shared helper.
+    const puzzle = generateSudokuPuzzle(puzzleIndex, meta.seed);
+    if (puzzle.givens[cellIndex] !== null) {
+      this.sendError(ws, "CELL_FIXED", "That cell is a given clue", now);
+      return;
+    }
+
+    const board = this.parseSudokuBoard(progress.board_json);
+    if (board[cellIndex] !== null) {
+      this.sendError(ws, "CELL_OCCUPIED", "That cell is already filled", now);
+      return;
+    }
+
+    const result = applySudokuMove(puzzle, board, cellIndex, value, player.score);
+
+    if (!result.correct) {
+      // Wrong value: small penalty, the cell stays empty.
+      this.ctx.storage.sql.exec(
+        "UPDATE players SET score = ?1, last_answer_at = ?2 WHERE profile_id = ?3",
+        result.score,
+        now,
+        player.profile_id,
+      );
+      this.ctx.storage.sql.exec(
+        "UPDATE room_meta SET last_activity_at = ?1 WHERE id = 1",
+        now,
+      );
+      this.broadcastScoreUpdate(now);
+      const updated = this.getPlayer(player.profile_id);
+      if (updated) {
+        this.sendSudokuState(ws, meta, updated, now);
+      }
+      return;
+    }
+
+    const gained = result.gained;
+
+    let nextPuzzleIndex = progress.puzzle_index;
+    let nextAnswered = player.questions_answered;
+    let nextBoard = result.board;
+    if (result.puzzleComplete) {
+      nextAnswered = progress.puzzle_index + 1;
+      if (nextAnswered < SUDOKU_PUZZLES_PER_MATCH) {
+        nextPuzzleIndex = progress.puzzle_index + 1;
+        nextBoard = this.emptySudokuBoard();
+      }
+    }
+
+    this.ctx.storage.sql.exec(
+      `UPDATE players
+       SET score = ?1, pull_count = ?2, questions_answered = ?3, last_answer_at = ?4
+       WHERE profile_id = ?5`,
+      player.score + gained,
+      player.pull_count + 1,
+      nextAnswered,
+      now,
+      player.profile_id,
+    );
+    this.ctx.storage.sql.exec(
+      `UPDATE sudoku_progress
+       SET puzzle_index = ?1, board_json = ?2
+       WHERE profile_id = ?3`,
+      nextPuzzleIndex,
+      JSON.stringify(nextBoard),
+      player.profile_id,
+    );
+    this.ctx.storage.sql.exec(
+      "UPDATE room_meta SET last_activity_at = ?1 WHERE id = 1",
+      now,
+    );
+
+    this.broadcastScoreUpdate(now);
+    const updated = this.getPlayer(player.profile_id);
+    if (updated) {
+      this.sendSudokuState(ws, meta, updated, now);
+    }
+
+    if (nextAnswered >= SUDOKU_PUZZLES_PER_MATCH) {
+      const players = this.getPlayers();
+      const everyoneDone =
+        players.length >= 2 &&
+        players.every((p) => p.questions_answered >= SUDOKU_PUZZLES_PER_MATCH);
+      if (everyoneDone) {
+        // Same waiting semantics as quiz: the last solver ends the match.
+        await this.finishMatch({ reason: "quiz_complete", now });
+      }
+    }
   }
 
   private async handleRematchRequest(
@@ -2220,6 +2614,14 @@ export class DuelRoom extends DurableObject<Env> {
       }
     }
 
+    logEvent("match_finished", {
+      roomId: meta.room_id,
+      gameType: meta.game_type,
+      reason,
+      winnerId,
+      tied,
+    });
+
     const bothDisconnectedForfeit =
       reason === "forfeit" &&
       players.length > 0 &&
@@ -2308,6 +2710,71 @@ export class DuelRoom extends DurableObject<Env> {
               p.profile_id,
             ),
           );
+        }
+      }
+
+      // Ranked quick matches: Elo is per game type and rides the same D1
+      // batch as the win/loss stats, so both updates are atomic.
+      if (meta.ranked === 1) {
+        const outcomeForP1: 0 | 0.5 | 1 = tied
+          ? 0.5
+          : winnerId === p1.profile_id
+            ? 1
+            : winnerId === p2.profile_id
+              ? 0
+              : 0.5;
+        try {
+          const ratingRows = await this.env.DB.prepare(
+            `SELECT profile_id, rating FROM player_ratings
+             WHERE game_type = ?1 AND profile_id IN (?2, ?3)`,
+          )
+            .bind(meta.game_type, p1.profile_id, p2.profile_id)
+            .all<{ profile_id: string; rating: number }>();
+          const ratings = new Map(
+            (ratingRows.results ?? []).map((row) => [row.profile_id, row.rating]),
+          );
+          const p1Before = ratings.get(p1.profile_id) ?? 1000;
+          const p2Before = ratings.get(p2.profile_id) ?? 1000;
+          const elo = computeElo(p1Before, p2Before, outcomeForP1);
+
+          finalScores[p1.profile_id].ratingDelta = elo.self - p1Before;
+          finalScores[p1.profile_id].ratingAfter = elo.self;
+          finalScores[p2.profile_id].ratingDelta = elo.opp - p2Before;
+          finalScores[p2.profile_id].ratingAfter = elo.opp;
+
+          const ratingUpdates = [
+            { player: p1, after: elo.self, won: outcomeForP1 === 1, lost: outcomeForP1 === 0 },
+            { player: p2, after: elo.opp, won: outcomeForP1 === 0, lost: outcomeForP1 === 1 },
+          ];
+          for (const update of ratingUpdates) {
+            statements.push(
+              this.env.DB.prepare(
+                `INSERT INTO player_ratings (profile_id, game_type, rating, wins, losses, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(profile_id, game_type) DO UPDATE SET
+                   rating = excluded.rating,
+                   wins = player_ratings.wins + excluded.wins,
+                   losses = player_ratings.losses + excluded.losses,
+                   updated_at = excluded.updated_at`,
+              ).bind(
+                update.player.profile_id,
+                meta.game_type,
+                update.after,
+                update.won ? 1 : 0,
+                update.lost ? 1 : 0,
+                now,
+              ),
+            );
+          }
+
+          logEvent("elo_updated", {
+            roomId: meta.room_id,
+            gameType: meta.game_type,
+            p1: elo.self,
+            p2: elo.opp,
+          });
+        } catch (err) {
+          console.error("Failed to update Elo ratings:", err);
         }
       }
 
@@ -2515,6 +2982,20 @@ export class DuelRoom extends DurableObject<Env> {
               this.resetTttState();
             }
             this.broadcastTttState(now);
+            await this.scheduleNextAlarm();
+            return;
+          }
+          if (updatedMeta.game_type === "sudoku") {
+            for (const ws of this.ctx.getWebSockets()) {
+              const attachment =
+                ws.deserializeAttachment() as SocketAttachment | null;
+              if (!attachment?.profileId) continue;
+              const player = players.find(
+                (p) => p.profile_id === attachment.profileId,
+              );
+              if (!player) continue;
+              this.sendSudokuState(ws, updatedMeta, player, now);
+            }
             await this.scheduleNextAlarm();
             return;
           }

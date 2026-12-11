@@ -32,15 +32,13 @@ import {
     type DuelServerMessage,
     type GameType,
 } from "@/lib/realtime";
+import { isGameType } from "../../shared/protocol";
 import { colors, layout, spacing } from "../../constants/theme";
 import { CTAButton } from "../../components/ui/Button";
 import { BackButton } from "../../components/ui/BackButton";
 
 function parseGameType(raw?: string): GameType {
-    if (raw === "tug" || raw === "quiz" || raw === "math" || raw === "flags" || raw === "ttt") {
-        return raw;
-    }
-    return "math";
+    return isGameType(raw) ? raw : "math";
 }
 
 export default function LobbyScreen() {
@@ -403,6 +401,7 @@ export default function LobbyScreen() {
             quiz: "AI Quiz",
             flags: "Flag Guessing",
             ttt: "Tic-Tac-Toe",
+            sudoku: "Sudoku",
         };
         try {
             await Share.share({
@@ -531,7 +530,9 @@ export default function LobbyScreen() {
                                 ? "FLAG GUESSING LOBBY"
                                 : activeGameType === "ttt"
                                   ? "TIC TAC TOE LOBBY"
-                                  : "MATH DUEL LOBBY"}
+                                  : activeGameType === "sudoku"
+                                    ? "SUDOKU LOBBY"
+                                    : "MATH DUEL LOBBY"}
                     </Text>
                 </Animated.View>
             </View>

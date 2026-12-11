@@ -7,6 +7,7 @@ import { Avatar } from "../ui/Avatar";
 import { Tag } from "../ui/Tag";
 import type { Profile } from "../../lib/api";
 import type { PresenceStatus } from "../../lib/realtime";
+import type { GameType } from "../../shared/protocol";
 
 export interface OnlineProfileItem {
   id: string;
@@ -23,7 +24,9 @@ interface ChooseScreenProps {
   myProfile: Profile | null;
   pendingCount: number;
   onlineProfiles: OnlineProfileItem[];
-  setSelectedGame: (game: "math" | "tug" | "quiz" | "flags" | "ttt") => void;
+  onOpenDaily: () => void;
+  onOpenOwnProfile: () => void;
+  setSelectedGame: (game: GameType) => void;
   setSelectedUser: (user: OnlineProfileItem) => void;
   setShowUserModal: (val: boolean) => void;
   setScreenState: (screen: "onboarding" | "choose" | "duel-options" | "friends-list" | "leaderboard" | "streak") => void;
@@ -37,6 +40,8 @@ export function ChooseScreen({
   myProfile,
   pendingCount,
   onlineProfiles,
+  onOpenDaily,
+  onOpenOwnProfile,
   setSelectedGame,
   setSelectedUser,
   setShowUserModal,
@@ -72,7 +77,7 @@ export function ChooseScreen({
         {/* Top Row: User Avatar & Username Details */}
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: spacing.md }}>
           <TouchableOpacity
-            onPress={() => setScreenState("onboarding")}
+            onPress={onOpenOwnProfile}
             activeOpacity={0.7}
             style={{ flexDirection: "row", alignItems: "center", flex: 1 }}
           >
@@ -80,7 +85,7 @@ export function ChooseScreen({
             <View style={{ marginLeft: spacing.md, flex: 1 }}>
               <Text style={styles.profileName} numberOfLines={1}>{name}</Text>
               <Text style={{ color: colors.green, fontFamily: "Anton_400Regular", fontSize: 14 }}>
-                ✏️ EDIT USERNAME
+                👤 VIEW PROFILE
               </Text>
             </View>
           </TouchableOpacity>
@@ -125,6 +130,16 @@ export function ChooseScreen({
             <Text style={styles.friendsNavText} numberOfLines={1}>RANK</Text>
           </TouchableOpacity>
 
+          {/* Daily Challenge Button */}
+          <TouchableOpacity
+            onPress={onOpenDaily}
+            activeOpacity={0.7}
+            style={[styles.friendsNavBtn, { backgroundColor: colors.purple, flex: 1, justifyContent: "center" }]}
+          >
+            <Ionicons name="calendar" size={20} color={colors.white} />
+            <Text style={[styles.friendsNavText, { color: colors.white }]} numberOfLines={1}>DAILY</Text>
+          </TouchableOpacity>
+
           {/* Friends Button */}
           <TouchableOpacity
             onPress={() => {
@@ -153,9 +168,15 @@ export function ChooseScreen({
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.storiesScroll}
         >
-          {/* Me (First Story) */}
+          {/* Me (First Story): own full profile page (editing lives there) */}
           <TouchableOpacity
-            onPress={() => setScreenState("onboarding")}
+            onPress={() => {
+              if (myProfile) {
+                onOpenOwnProfile();
+              } else {
+                setScreenState("onboarding");
+              }
+            }}
             activeOpacity={0.8}
             style={styles.storyWrapper}
           >
@@ -346,6 +367,27 @@ export function ChooseScreen({
               <Tag label="STRATEGY" color="purple" fontSize={9} style={{ marginBottom: 6 }} />
               <Text style={styles.tileTitle} numberOfLines={2}>TIC TAC TOE</Text>
               <Text style={styles.tileSubtitle}>THREE IN A ROW</Text>
+            </View>
+          </TouchableOpacity>
+        </Animated.View>
+
+        {/* Sudoku Card */}
+        <Animated.View entering={FadeInDown.delay(207).springify()} style={{ width: "50%", paddingLeft: 6 }}>
+          <TouchableOpacity
+            onPress={() => {
+              setSelectedGame("sudoku");
+              setScreenState("duel-options");
+            }}
+            activeOpacity={0.85}
+            style={styles.gameTile}
+          >
+            <View style={[styles.tileAccentCircle, { backgroundColor: colors.green + "45" }]} />
+            <View style={[styles.tileAccentCircleBR, { backgroundColor: colors.green + "22" }]} />
+            <Text style={[styles.tileEmoji, { fontSize: 46 }]}>🔢</Text>
+            <View style={styles.tileText}>
+              <Tag label="PUZZLE" color="green" fontSize={9} style={{ marginBottom: 6 }} />
+              <Text style={styles.tileTitle} numberOfLines={2}>SUDOKU</Text>
+              <Text style={styles.tileSubtitle}>FILL THE 4x4 GRID</Text>
             </View>
           </TouchableOpacity>
         </Animated.View>

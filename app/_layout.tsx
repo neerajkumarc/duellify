@@ -13,6 +13,7 @@ import "react-native-reanimated";
 import { View, Platform, StyleSheet } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import { colors, spacing } from "../constants/theme";
+import { loadSoundPreference } from "../lib/sounds";
 
 const customDark = {
   ...DarkTheme,
@@ -37,6 +38,10 @@ export default function RootLayout() {
         : Anton_400Regular,
   });
   const [webFontReady, setWebFontReady] = useState(Platform.OS !== "web");
+
+  useEffect(() => {
+    void loadSoundPreference();
+  }, []);
 
   useEffect(() => {
     if (Platform.OS !== "web" || !loaded || webFontReady) return;
@@ -148,6 +153,8 @@ export default function RootLayout() {
             <Stack.Screen name="index" options={{ title: "Duellify ⚔️ Choose Your Duel" }} />
             <Stack.Screen name="lobby/[roomId]" options={{ title: "Duellify Lobby ⏳" }} />
             <Stack.Screen name="duel/[roomId]" options={{ title: "⚔️ Math Duel Arena ⚔️" }} />
+            <Stack.Screen name="daily" options={{ title: "Daily Challenge | Duellify" }} />
+            <Stack.Screen name="profile/[id]" options={{ title: "Player Profile | Duellify" }} />
             <Stack.Screen name="+not-found" options={{ title: "Page Not Found | Duellify" }} />
           </Stack>
         </View>

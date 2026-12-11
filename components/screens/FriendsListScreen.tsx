@@ -20,8 +20,7 @@ interface FriendsListScreenProps {
   handleFriendAction: (targetUser: FriendScreenUser) => void;
   handleDeclineFriendRequest: (targetUser: FriendScreenUser) => void;
   handleChallengeUser: (targetUser: FriendScreenUser) => void;
-  setSelectedUser: (user: FriendScreenUser) => void;
-  setShowUserModal: (val: boolean) => void;
+  onOpenProfile: (userId: string) => void;
   setScreenState: (screen: "onboarding" | "choose" | "duel-options" | "friends-list" | "leaderboard" | "streak") => void;
   friends: FriendshipEntry[];
   incomingRequests: FriendshipEntry[];
@@ -39,8 +38,7 @@ export function FriendsListScreen({
   handleFriendAction,
   handleDeclineFriendRequest,
   handleChallengeUser,
-  setSelectedUser,
-  setShowUserModal,
+  onOpenProfile,
   setScreenState,
   friends,
   incomingRequests,
@@ -128,7 +126,12 @@ export function FriendsListScreen({
                 {searchResults.map((user) => {
                   const friendState = getFriendship(user.id);
                   return (
-                    <View key={user.id} style={[styles.friendCard, { backgroundColor: colors.white }]}>
+                    <TouchableOpacity
+                      key={user.id}
+                      onPress={() => onOpenProfile(user.id)}
+                      activeOpacity={0.8}
+                      style={[styles.friendCard, { backgroundColor: colors.white }]}
+                    >
                       <Avatar name={user.name} colorKey={user.avatarColor} />
                       <View style={{ flex: 1 }}>
                         <Text style={[styles.friendName, { color: colors.black }]}>{user.name}</Text>
@@ -196,7 +199,7 @@ export function FriendsListScreen({
                           </View>
                         );
                       })()}
-                    </View>
+                    </TouchableOpacity>
                   );
                 })}
               </View>
@@ -215,7 +218,12 @@ export function FriendsListScreen({
               <Text style={styles.sectionHeader}>PENDING REQUESTS ({pendingRequests.length})</Text>
               <View style={{ gap: spacing.sm }}>
                 {pendingRequests.map((req) => (
-                  <View key={req.id} style={[styles.friendCard, { backgroundColor: colors.purple }]}>
+                  <TouchableOpacity
+                    key={req.id}
+                    onPress={() => onOpenProfile(req.profile.id)}
+                    activeOpacity={0.8}
+                    style={[styles.friendCard, { backgroundColor: colors.purple }]}
+                  >
                     <Avatar name={req.profile.name || "Player"} colorKey={req.profile.avatarColor} />
                     <View style={{ flex: 1 }}>
                       <Text style={styles.friendName}>{req.profile.name || "Player"}</Text>
@@ -235,7 +243,7 @@ export function FriendsListScreen({
                         <Ionicons name="close" size={18} color={colors.white} />
                       </TouchableOpacity>
                     </View>
-                  </View>
+                  </TouchableOpacity>
                 ))}
               </View>
             </View>
@@ -263,10 +271,7 @@ export function FriendsListScreen({
                   {acceptedFriends.map((friend) => (
                     <TouchableOpacity
                       key={friend.id}
-                      onPress={() => {
-                        setSelectedUser(friend);
-                        setShowUserModal(true);
-                      }}
+                      onPress={() => onOpenProfile(friend.id)}
                       activeOpacity={0.8}
                       style={[styles.friendCard, { backgroundColor: colors.white }]}
                     >

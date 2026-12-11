@@ -3,10 +3,11 @@ import Animated, { FadeIn } from "react-native-reanimated";
 import { colors, layout, spacing } from "../../constants/theme";
 import { BackButton } from "../ui/BackButton";
 import { CTAButton } from "../ui/Button";
+import type { GameType } from "../../shared/protocol";
 
 interface DuelOptionsScreenProps {
   visible: boolean;
-  selectedGame: "math" | "tug" | "quiz" | "flags" | "ttt";
+  selectedGame: GameType;
   pendingCount: number;
   joinCode: string;
   setJoinCode: (code: string) => void;
@@ -49,25 +50,23 @@ export function DuelOptionsScreen({
 
         <Animated.View entering={FadeIn.springify()} style={{ marginBottom: spacing.md }}>
           <Text style={[styles.title, { color: colors.white, fontSize: 36, lineHeight: 36 }]}>
-            {selectedGame === "tug" ? "PLAY TUG" : selectedGame === "quiz" ? "PLAY AI" : selectedGame === "flags" ? "PLAY FLAGS" : selectedGame === "ttt" ? "PLAY TIC TAC" : "PLAY MATH"}
+            {selectedGame === "tug" ? "PLAY TUG" : selectedGame === "quiz" ? "PLAY AI" : selectedGame === "flags" ? "PLAY FLAGS" : selectedGame === "ttt" ? "PLAY TIC TAC" : selectedGame === "sudoku" ? "PLAY SUDOKU" : "PLAY MATH"}
           </Text>
-          <Text style={[styles.title, { color: selectedGame === "tug" ? colors.orange : selectedGame === "quiz" ? colors.blue : selectedGame === "flags" ? colors.yellow : selectedGame === "ttt" ? colors.green : colors.purple, fontSize: 48, lineHeight: 48 }]}>
-            {selectedGame === "tug" ? "OF WAR 🪢" : selectedGame === "quiz" ? "TOPIC QUIZ 🧠" : selectedGame === "flags" ? "GUESSING 🌍" : selectedGame === "ttt" ? "TOE ❌⭕" : "DUEL ⚔️"}
+          <Text style={[styles.title, { color: selectedGame === "tug" ? colors.orange : selectedGame === "quiz" ? colors.blue : selectedGame === "flags" ? colors.yellow : selectedGame === "ttt" ? colors.green : selectedGame === "sudoku" ? colors.green : colors.purple, fontSize: 48, lineHeight: 48 }]}>
+            {selectedGame === "tug" ? "OF WAR 🪢" : selectedGame === "quiz" ? "TOPIC QUIZ 🧠" : selectedGame === "flags" ? "GUESSING 🌍" : selectedGame === "ttt" ? "TOE ❌⭕" : selectedGame === "sudoku" ? "4x4 🔢" : "DUEL ⚔️"}
           </Text>
         </Animated.View>
 
         <Animated.View entering={FadeIn.springify()} style={{ gap: spacing.md }}>
-          {/* Quick Match Card - Disabled for Custom Topic / Quiz / Flags */}
-          {selectedGame !== "quiz" && selectedGame !== "flags" && selectedGame !== "ttt" && (
-            <View style={[styles.card, { backgroundColor: colors.white, padding: spacing.md }]}>
-              <Text style={styles.cardTag}>AUTOMATED</Text>
-              <Text style={[styles.cardTitle, { fontSize: 28, marginBottom: spacing.xs }]}>⚡ QUICK MATCH</Text>
-              <Text style={{ fontFamily: "Anton_400Regular", color: colors.black, fontSize: 14, marginBottom: spacing.md }}>
-                MATCH RANDOMLY WITH ANY ONLINE PLAYER INSTANTLY!
-              </Text>
-              <CTAButton label="⚡ FIND MATCH" color="green" onPress={handleQuickMatch} />
-            </View>
-          )}
+          {/* Quick Match Card */}
+          <View style={[styles.card, { backgroundColor: colors.white, padding: spacing.md }]}>
+            <Text style={styles.cardTag}>AUTOMATED</Text>
+            <Text style={[styles.cardTitle, { fontSize: 28, marginBottom: spacing.xs }]}>⚡ QUICK MATCH</Text>
+            <Text style={{ fontFamily: "Anton_400Regular", color: colors.black, fontSize: 14, marginBottom: spacing.md }}>
+              MATCH RANDOMLY WITH ANY ONLINE PLAYER INSTANTLY!
+            </Text>
+            <CTAButton label="⚡ FIND MATCH" color="green" onPress={handleQuickMatch} />
+          </View>
 
           {/* Friends Duel Card */}
           <View style={[styles.card, { backgroundColor: colors.white, padding: spacing.md }]}>

@@ -24,6 +24,8 @@ export interface ProfileDTO {
   streakDays: string;
   createdAt: number;
   lastActiveAt: number;
+  // Present only on per-mode ranked leaderboard entries.
+  rating?: number;
 }
 
 export function mapProfileRow(row: ProfileRow): ProfileDTO {

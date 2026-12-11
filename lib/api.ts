@@ -18,6 +18,8 @@ export interface Profile {
   streakDays: string;
   createdAt: number;
   lastActiveAt: number;
+  // Present only on per-mode ranked leaderboard entries.
+  rating?: number;
 }
 
 export interface FriendSummary {
@@ -218,15 +220,50 @@ export async function createProfile(input: {
   return data;
 }
 
-// Fresh public profile (incl. wins/losses/streak) for any player — used by
-// the profile modal, since presence rosters and cached list entries carry
-// no stats (or stale ones) and made the modal show a permanent 0W/0L.
-export async function getProfileById(profileId: string): Promise<Profile> {
-  const data = await apiFetch<{ profile: Profile }>(
-    `/api/profiles/${encodeURIComponent(profileId)}`,
+export interface PlayerRating {
+  gameType: string;
+  rating: number;
+  wins: number;
+  losses: number;
+}
+
+export interface RecentMatch {
+  id: string;
+  gameType: string;
+  opponentId: string;
+  opponentName: string | null;
+  // Scores from the viewed player's perspective.
+  myScore: number;
+  opponentScore: number;
+  winnerId: string | null;
+  reason: string;
+  finishedAt: number;
+}
+
+export interface ProfileDetail {
+  profile: Profile;
+  ratings: PlayerRating[];
+  recentMatches: RecentMatch[];
+  // True when older matches exist beyond the returned page.
+  hasMoreMatches?: boolean;
+}
+
+// Fresh public profile (incl. wins/losses/streak, per-mode ratings, and
+// recent matches) for any player — used by the profile modal, since
+// presence rosters and cached list entries carry no stats (or stale ones)
+// and made the modal show a permanent 0W/0L.
+export async function getProfileById(
+  profileId: string,
+  options?: { matchesOffset?: number },
+): Promise<ProfileDetail> {
+  const query =
+    options?.matchesOffset !== undefined
+      ? `?matchesOffset=${encodeURIComponent(String(options.matchesOffset))}`
+      : "";
+  return apiFetch<ProfileDetail>(
+    `/api/profiles/${encodeURIComponent(profileId)}${query}`,
     { method: "GET" },
   );
-  return data.profile;
 }
 
 export async function getMyProfile(): Promise<Profile> {
@@ -289,11 +326,15 @@ export async function searchProfiles(
 export async function getLeaderboard(
   limit = 20,
   offset = 0,
+  gameType?: string | null,
 ): Promise<LeaderboardResponse> {
   const params = new URLSearchParams({
     limit: String(limit),
     offset: String(offset),
   });
+  if (gameType) {
+    params.set("gameType", gameType);
+  }
   return apiFetch<LeaderboardResponse>(
     `/api/leaderboard?${params.toString()}`,
     {
@@ -301,6 +342,64 @@ export async function getLeaderboard(
       auth: false,
     },
   );
+}
+
+export interface DailyResult {
+  correct: number;
+  total: number;
+  score: number;
+  duration_ms: number;
+  created_at: number;
+  rank: number;
+}
+
+export interface DailyConfigResponse {
+  date: string;
+  gameType: "math" | "flags";
+  seed: number;
+  questionCount: number;
+  durationMs: number;
+  myResult: DailyResult | null;
+}
+
+export interface DailyLeaderboardEntry {
+  profile_id: string;
+  name: string;
+  avatar_color: string;
+  score: number;
+  correct: number;
+  total: number;
+  duration_ms: number;
+  created_at: number;
+}
+
+export function getDailyChallenge(): Promise<DailyConfigResponse> {
+  return apiFetch<DailyConfigResponse>("/api/daily", {
+    method: "GET",
+    auth: true,
+  });
+}
+
+export function submitDailyResult(body: {
+  date: string;
+  answers: Array<{ index: number; selected: number | string }>;
+  durationMs: number;
+}): Promise<{ ok: boolean; result: DailyResult | null }> {
+  return apiFetch("/api/daily/result", {
+    method: "POST",
+    auth: true,
+    body: JSON.stringify(body),
+  });
+}
+
+export function getDailyLeaderboard(
+  date?: string,
+): Promise<{ date: string; entries: DailyLeaderboardEntry[] }> {
+  const query = date ? `?date=${encodeURIComponent(date)}` : "";
+  return apiFetch(`/api/daily/leaderboard${query}`, {
+    method: "GET",
+    auth: false,
+  });
 }
 
 export async function getFriends(): Promise<FriendsListResponse> {

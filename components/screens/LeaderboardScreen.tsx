@@ -4,6 +4,17 @@ import { colors, layout, spacing } from "../../constants/theme";
 import { BackButton } from "../ui/BackButton";
 import { Avatar } from "../ui/Avatar";
 import type { Profile } from "../../lib/api";
+import type { GameType } from "../../shared/protocol";
+
+const MODE_TABS: { value: GameType | null; label: string }[] = [
+  { value: null, label: "ALL" },
+  { value: "math", label: "MATH" },
+  { value: "tug", label: "TUG" },
+  { value: "quiz", label: "QUIZ" },
+  { value: "flags", label: "FLAGS" },
+  { value: "ttt", label: "TIC TAC" },
+  { value: "sudoku", label: "SUDOKU" },
+];
 
 interface LeaderboardScreenProps {
   visible: boolean;
@@ -12,10 +23,11 @@ interface LeaderboardScreenProps {
   isLoading: boolean;
   isLoadingMore: boolean;
   onLoadMore: () => void;
+  gameType: GameType | null;
+  onGameTypeChange: (next: GameType | null) => void;
   profileId: string;
   myProfile: Profile | null;
-  setSelectedUser: (user: Profile) => void;
-  setShowUserModal: (val: boolean) => void;
+  onOpenProfile: (userId: string) => void;
   handleChallengeUser: (targetUser: Profile) => void;
   setScreenState: (screen: "onboarding" | "choose" | "duel-options" | "friends-list" | "leaderboard" | "streak") => void;
 }
@@ -27,10 +39,11 @@ export function LeaderboardScreen({
   isLoading,
   isLoadingMore,
   onLoadMore,
+  gameType,
+  onGameTypeChange,
   profileId,
   myProfile,
-  setSelectedUser,
-  setShowUserModal,
+  onOpenProfile,
   handleChallengeUser,
   setScreenState,
 }: LeaderboardScreenProps) {
@@ -53,6 +66,38 @@ export function LeaderboardScreen({
           RANKINGS 🏆
         </Text>
       </Animated.View>
+
+      {/* Mode tabs: ALL is the lifetime wins board, the rest are Elo boards */}
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.xs, marginBottom: spacing.sm }}>
+        {MODE_TABS.map((tab) => {
+          const active = tab.value === gameType;
+          return (
+            <TouchableOpacity
+              key={tab.label}
+              onPress={() => onGameTypeChange(tab.value)}
+              activeOpacity={0.8}
+              style={{
+                paddingHorizontal: spacing.sm,
+                paddingVertical: 4,
+                borderRadius: layout.borderRadius.pill,
+                borderWidth: 2,
+                borderColor: active ? colors.yellow : colors.white + "40",
+                backgroundColor: active ? colors.yellow : "transparent",
+              }}
+            >
+              <Text
+                style={{
+                  fontFamily: "Anton_400Regular",
+                  fontSize: 12,
+                  color: active ? colors.black : colors.white,
+                }}
+              >
+                {tab.label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
 
       {/* Leaderboard ScrollView List */}
       <ScrollView
@@ -124,10 +169,7 @@ export function LeaderboardScreen({
                 return (
                   <TouchableOpacity
                     key={player.id}
-                    onPress={() => {
-                      setSelectedUser(player);
-                      setShowUserModal(true);
-                    }}
+                    onPress={() => onOpenProfile(player.id)}
                     activeOpacity={0.8}
                     style={[
                       styles.friendCard,
@@ -176,7 +218,9 @@ export function LeaderboardScreen({
                         )}
                       </View>
                       <Text style={[styles.friendStatusText, { color: colors.black + "80" }]}>
-                        {player.wins || 0} WINS - {player.losses || 0} LOSSES {totalMatches > 0 && `(${winRate}% WR)`}
+                        {player.rating !== undefined
+                          ? `⚡ ${player.rating} RATING`
+                          : `${player.wins || 0} WINS - ${player.losses || 0} LOSSES ${totalMatches > 0 ? `(${winRate}% WR)` : ""}`}
                       </Text>
                     </View>
 

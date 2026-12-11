@@ -10,6 +10,9 @@ export async function setupTestDb(): Promise<void> {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM friendships"),
     env.DB.prepare("DELETE FROM matches"),
+    env.DB.prepare("DELETE FROM quiz_cache"),
+    env.DB.prepare("DELETE FROM player_ratings"),
+    env.DB.prepare("DELETE FROM daily_results"),
     env.DB.prepare("DELETE FROM profiles"),
   ]);
 }

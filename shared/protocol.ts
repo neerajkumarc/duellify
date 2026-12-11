@@ -1,4 +1,18 @@
-export type GameType = "math" | "tug" | "quiz" | "flags" | "ttt";
+export const GAME_TYPES = ["math", "tug", "quiz", "flags", "ttt", "sudoku"] as const;
+export type GameType = (typeof GAME_TYPES)[number];
+
+export function isGameType(value: unknown): value is GameType {
+  return typeof value === "string" && (GAME_TYPES as readonly string[]).includes(value);
+}
+
+// Emotes are the only in-duel chat: a fixed allowlist keeps the server from
+// relaying arbitrary content and the UI from needing a text renderer.
+export const EMOTE_ALLOWLIST = ["😂", "😱", "🔥", "👏", "😭", "💀"] as const;
+export type Emote = (typeof EMOTE_ALLOWLIST)[number];
+
+export function isEmote(value: unknown): value is Emote {
+  return typeof value === "string" && (EMOTE_ALLOWLIST as readonly string[]).includes(value);
+}
 export type RoomPhase = "lobby" | "countdown" | "playing" | "finished";
 export type PresenceStatus = "idle" | "in-lobby" | "in-game";
 export type RematchState = "none" | "requested" | "declined";
@@ -17,6 +31,7 @@ export const MODE_DURATION_MS: Record<GameType, number> = {
   quiz: 180_000,
   flags: 180_000,
   ttt: 180_000,
+  sudoku: 180_000,
 };
 
 export interface TttSnapshot {
@@ -30,6 +45,18 @@ export interface TttSnapshot {
   roundDraw: boolean;
   matchDecided: boolean;
   starterProfileId: string;
+}
+
+// One player's view of a sudoku duel: the board is per-player (each solves at
+// their own pace), givens are the fixed clues. The client re-derives givens +
+// solution locally from the room seed (shared/sudoku) for instant taps; the
+// DuelRoom re-derives and stays authoritative for sync and match completion.
+export interface SudokuState {
+  puzzleIndex: number;
+  givens: Array<number | null>;
+  board: Array<number | null>;
+  puzzlesTotal: number;
+  completed: boolean;
 }
 
 export interface QuestionPayload {
@@ -77,6 +104,9 @@ export interface FinalPlayerScore {
   streakCount: number;
   streakDays: string;
   streakUpdated: boolean;
+  // Ranked quick matches only: Elo change this match and the resulting rating.
+  ratingDelta?: number;
+  ratingAfter?: number;
 }
 
 export type DuelClientMessage =
@@ -104,14 +134,9 @@ export type DuelClientMessage =
       type: "answer";
       questionIndex: number;
       selectedOption: number | string;
-      // Client-claimed outcome (the phone decides correctness locally and
-      // relays its totals). The server stores + broadcasts these claimed
-      // values to the opponent without checking them.
-      correct: boolean;
-      score: number;
-      streak: number;
-      pullCount: number;
-      questionsAnswered: number;
+      // No claimed totals: the DuelRoom recomputes correctness and score
+      // from the question it already holds (shared/scoring.ts). The phone
+      // still paints the result instantly from the shipped correctAnswer.
     }
   | {
       type: "ttt_move";
@@ -122,11 +147,21 @@ export type DuelClientMessage =
       round: number;
     }
   | {
+      type: "sudoku_move";
+      puzzleIndex: number;
+      cellIndex: number;
+      value: number;
+    }
+  | {
       type: "rematch_request";
       tzOffsetMinutes?: number;
     }
   | {
       type: "rematch_decline";
+    }
+  | {
+      type: "emote";
+      emoji: string;
     }
   | {
       type: "leave_game";
@@ -209,6 +244,10 @@ export type DuelServerMessage =
       ttt: TttSnapshot;
       serverTime: number;
     }
+  | ({
+      type: "sudoku_state";
+      serverTime: number;
+    } & SudokuState)
   | {
       type: "score_update";
       players: Array<{
@@ -243,6 +282,12 @@ export type DuelServerMessage =
       type: "error";
       code: string;
       message: string;
+      serverTime: number;
+    }
+  | {
+      type: "emote";
+      profileId: string;
+      emoji: string;
       serverTime: number;
     }
   | {
@@ -283,7 +328,7 @@ export type PresenceClientMessage =
     }
   | {
       type: "quick_match_join";
-      gameType: "math" | "tug";
+      gameType: GameType;
     }
   | {
       type: "quick_match_cancel";
@@ -348,14 +393,14 @@ export type PresenceServerMessage =
     }
   | {
       type: "quick_match_waiting";
-      gameType: "math" | "tug";
+      gameType: GameType;
       serverTime: number;
     }
   | {
       type: "quick_match_found";
       roomId: string;
       isHost: boolean;
-      gameType: "math" | "tug";
+      gameType: GameType;
       opponentId: string;
       opponentName: string;
       serverTime: number;

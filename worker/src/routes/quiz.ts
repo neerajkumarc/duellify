@@ -13,6 +13,53 @@ const GROQ_MODEL = "openai/gpt-oss-120b";
 const DEEPSEEK_API_URL = "https://api.deepseek.com/chat/completions";
 const DEEPSEEK_MODEL = "deepseek-chat";
 const REQUEST_TIMEOUT_MS = 20_000;
+const QUIZ_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+function normalizeTopicKey(topic: string): string {
+  return topic.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+// Cache failures must never fail a quiz: generation is the critical path.
+async function readQuizCache(
+  env: Env,
+  topicKey: string,
+  count: number,
+): Promise<QuizQuestion[] | null> {
+  try {
+    const row = await env.DB.prepare(
+      "SELECT questions_json, created_at FROM quiz_cache WHERE topic_key = ?1 AND question_count = ?2",
+    )
+      .bind(topicKey, count)
+      .first<{ questions_json: string; created_at: number }>();
+    if (!row || Date.now() - row.created_at >= QUIZ_CACHE_TTL_MS) {
+      return null;
+    }
+    return validateQuizQuestions(JSON.parse(row.questions_json));
+  } catch {
+    return null;
+  }
+}
+
+async function writeQuizCache(
+  env: Env,
+  topicKey: string,
+  count: number,
+  questions: QuizQuestion[],
+): Promise<void> {
+  try {
+    await env.DB.prepare(
+      `INSERT INTO quiz_cache (topic_key, question_count, questions_json, created_at)
+       VALUES (?1, ?2, ?3, ?4)
+       ON CONFLICT(topic_key, question_count) DO UPDATE SET
+         questions_json = excluded.questions_json,
+         created_at = excluded.created_at`,
+    )
+      .bind(topicKey, count, JSON.stringify(questions), Date.now())
+      .run();
+  } catch {
+    // Best-effort cache.
+  }
+}
 
 type GenerateQuizResult =
   | { ok: true; questions: QuizQuestion[] }
@@ -225,6 +272,14 @@ export async function generateQuizQuestions(
       ? Math.trunc(count)
       : 15;
   const clampedCount = Math.min(30, Math.max(5, parsedCount));
+  const topicKey = normalizeTopicKey(trimmedTopic);
+
+  // Popular topics repeat across rooms: serve them from D1 instead of paying
+  // provider latency/cost again for up to 24h.
+  const cached = await readQuizCache(env, topicKey, clampedCount);
+  if (cached) {
+    return { ok: true, questions: cached };
+  }
 
   const groqKey = env.GROQ_API_KEY?.trim();
   const deepseekKey = env.DEEPSEEK_API_KEY?.trim();
@@ -236,11 +291,15 @@ export async function generateQuizQuestions(
       ? { url: DEEPSEEK_API_URL, apiKey: deepseekKey, model: DEEPSEEK_MODEL }
       : null;
   if (provider) {
-    return generateQuestionsViaChatProvider({
+    const result = await generateQuestionsViaChatProvider({
       ...provider,
       topic: trimmedTopic,
       count: clampedCount,
     });
+    if (result.ok) {
+      await writeQuizCache(env, topicKey, clampedCount, result.questions);
+    }
+    return result;
   }
 
   if (quizBackendUrl) {
@@ -288,6 +347,7 @@ export async function generateQuizQuestions(
         };
       }
 
+      await writeQuizCache(env, topicKey, clampedCount, questions);
       return { ok: true, questions };
     } catch (err) {
       if (

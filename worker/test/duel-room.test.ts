@@ -2,6 +2,11 @@ import { env, runDurableObjectAlarm, runInDurableObject, SELF } from "cloudflare
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { generateFlagQuestions } from "../../shared/flags";
 import { generateQuestion, roomIdToSeed } from "../../shared/math";
+import {
+  SUDOKU_PUZZLES_PER_MATCH,
+  generateSudokuPuzzle,
+  type SudokuPuzzle,
+} from "../../shared/sudoku";
 import { FLAG_QUESTION_COUNT, type DuelServerMessage } from "../../shared/protocol";
 import { connectWs, createTestProfile, setupTestDb } from "./helpers";
 
@@ -178,7 +183,8 @@ describe("DuelRoom Durable Object", () => {
     const badIdxErr = await ws1.waitForType("error");
     expect(badIdxErr.code).toBe("INVALID_QUESTION_INDEX");
 
-    // Valid answer for index 0: server relays claimed totals, no answer_result
+    // Valid answer for index 0 with inflated claimed totals: the server
+    // recomputes from the question it holds and ignores the claims.
     const expected0 = generateQuestion(0, seed);
     const state1 = { score: 0, streak: 0 };
     const claim0 = claimFor(true, state1);
@@ -186,13 +192,16 @@ describe("DuelRoom Durable Object", () => {
       type: "answer",
       questionIndex: 0,
       selectedOption: expected0.answer,
-      ...claim0,
-      pullCount: 0,
-      questionsAnswered: 1,
+      correct: true,
+      score: 9999,
+      streak: 99,
+      pullCount: 99,
+      questionsAnswered: 99,
     });
     const su0 = await ws1.waitForType("score_update");
     const me0 = su0.players.find((p) => p.profileId === p1.profile.id);
     expect(me0?.score).toBe(10);
+    expect(me0?.questionsAnswered).toBe(1);
     expect(q1.question.nextQuestion?.correctAnswer).toBe(
       generateQuestion(1, seed).answer
     );
@@ -206,9 +215,6 @@ describe("DuelRoom Durable Object", () => {
       type: "answer",
       questionIndex: 1,
       selectedOption: expected1.answer,
-      ...claim1,
-      pullCount: 0,
-      questionsAnswered: 2,
     });
     const su1 = await ws1.waitForType("score_update");
     expect(su1.players.find((p) => p.profileId === p1.profile.id)?.score).toBe(
@@ -226,11 +232,6 @@ describe("DuelRoom Durable Object", () => {
       type: "answer",
       questionIndex: 2,
       selectedOption: generateQuestion(2, seed).answer,
-      correct: true,
-      score: 30,
-      streak: 3,
-      pullCount: 0,
-      questionsAnswered: 3,
     });
     const expiredErr = await ws1.waitForType("error");
     expect(expiredErr.code).toBe("TIME_EXPIRED");
@@ -280,9 +281,6 @@ describe("DuelRoom Durable Object", () => {
         type: "answer",
         questionIndex: i,
         selectedOption: q.answer,
-        ...claim,
-        pullCount: i + 1,
-        questionsAnswered: i + 1,
       });
       const su = await ws1.waitForType("score_update");
       expect(su.netRopePosition).toBe(i + 1);
@@ -392,9 +390,6 @@ describe("DuelRoom Durable Object", () => {
         type: "answer",
         questionIndex: i,
         selectedOption: quizQuestions[i].answer,
-        ...claim1,
-        pullCount: 0,
-        questionsAnswered: i + 1,
       });
       await ws1.waitForType("score_update");
 
@@ -406,9 +401,6 @@ describe("DuelRoom Durable Object", () => {
         type: "answer",
         questionIndex: i,
         selectedOption: i === 0 ? quizQuestions[i].options[1] : quizQuestions[i].answer,
-        ...claim2,
-        pullCount: 0,
-        questionsAnswered: i + 1,
       });
       await ws2.waitForType("score_update");
     }
@@ -505,9 +497,6 @@ describe("DuelRoom Durable Object", () => {
         type: "answer",
         questionIndex: i,
         selectedOption: flagQuestions[i].answer,
-        ...claim1,
-        pullCount: 0,
-        questionsAnswered: i + 1,
       });
       const su1 = await ws1.waitForType("score_update");
       if (i === 0) {
@@ -527,9 +516,6 @@ describe("DuelRoom Durable Object", () => {
         type: "answer",
         questionIndex: i,
         selectedOption: i === 0 ? wrongOption : flagQuestions[i].answer,
-        ...claim2,
-        pullCount: 0,
-        questionsAnswered: i + 1,
       });
       await ws2.waitForType("score_update");
     }
@@ -540,6 +526,296 @@ describe("DuelRoom Durable Object", () => {
     expect(end2.reason).toBe("quiz_complete");
     expect(end1.tied).toBe(false);
     expect(end1.winnerId).toBe(p1.profile.id);
+
+    ws1.close();
+    ws2.close();
+  });
+
+  it("runs a sudoku duel with per-player boards, verified scoring and puzzle advance", async () => {
+    const roomId = "SUDOKU12";
+    const p1 = await createTestProfile("SudokuHost");
+    const p2 = await createTestProfile("SudokuGuest");
+
+    const ws1 = await connectWs<DuelServerMessage>(`/ws/room/${roomId}`, p1.token);
+    await ws1.waitForType("room_state");
+    const ws2 = await connectWs<DuelServerMessage>(`/ws/room/${roomId}`, p2.token);
+    await ws2.waitForType("room_state");
+
+    ws1.send({ type: "start_game", gameType: "sudoku" });
+    const start1 = await ws1.waitForType("game_starting");
+    await ws2.waitForType("game_starting");
+    expect(start1.gameType).toBe("sudoku");
+    expect(start1.questionCount).toBe(SUDOKU_PUZZLES_PER_MATCH);
+    expect(start1.firstQuestion ?? null).toBeNull();
+
+    const seed = roomIdToSeed(roomId);
+    // Puzzle 0 ships before the countdown ends, for both players.
+    const pre1 = await ws1.waitForType("sudoku_state");
+    const pre2 = await ws2.waitForType("sudoku_state");
+    expect(pre1.puzzleIndex).toBe(0);
+    expect(pre1.puzzlesTotal).toBe(SUDOKU_PUZZLES_PER_MATCH);
+    expect(pre2.givens).toEqual(pre1.givens);
+    expect(pre1.givens).toEqual(generateSudokuPuzzle(0, seed).givens);
+
+    const stub = env.DUEL_ROOM.get(env.DUEL_ROOM.idFromName(roomId));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await ws1.waitForType("sudoku_state");
+    await ws2.waitForType("sudoku_state");
+
+    const waitState = async (
+      ws: typeof ws1,
+      puzzleIndex: number,
+    ): Promise<Extract<DuelServerMessage, { type: "sudoku_state" }>> => {
+      const msg = await ws.waitForMessage(
+        (m) => m.type === "sudoku_state" && m.puzzleIndex === puzzleIndex,
+      );
+      if (msg.type !== "sudoku_state") throw new Error("unreachable");
+      return msg;
+    };
+
+    // Expected score for filling a puzzle in ascending cell order, following
+    // the documented rules: +10 per correct cell, +25 per completed row/box.
+    const solvePlan = (puzzle: SudokuPuzzle) => {
+      const board = puzzle.givens.slice();
+      const moves: Array<{ cell: number; value: number; gained: number }> = [];
+      for (let cell = 0; cell < 16; cell++) {
+        if (board[cell] !== null) continue;
+        board[cell] = puzzle.solution[cell];
+        const row = Math.floor(cell / 4);
+        const col = cell % 4;
+        const rowComplete = [0, 1, 2, 3].every((c) => board[row * 4 + c] !== null);
+        const boxRow = Math.floor(row / 2) * 2;
+        const boxCol = Math.floor(col / 2) * 2;
+        const boxComplete = [0, 1, 2, 3].every(
+          (k) =>
+            board[(boxRow + Math.floor(k / 2)) * 4 + boxCol + (k % 2)] !== null,
+        );
+        const gained = 10 + (rowComplete ? 25 : 0) + (boxComplete ? 25 : 0);
+        moves.push({ cell, value: puzzle.solution[cell], gained });
+      }
+      return moves;
+    };
+
+    let p1Expected = 0;
+    for (let puzzleIndex = 0; puzzleIndex < SUDOKU_PUZZLES_PER_MATCH; puzzleIndex++) {
+      const puzzle = generateSudokuPuzzle(puzzleIndex, seed);
+      const moves = solvePlan(puzzle);
+
+      // First correct move, then a wrong value: -3 (min 0), cell stays empty.
+      const first = moves[0];
+      ws1.send({
+        type: "sudoku_move",
+        puzzleIndex,
+        cellIndex: first.cell,
+        value: first.value,
+      });
+      const su1 = await ws1.waitForType("score_update");
+      p1Expected += first.gained;
+      expect(su1.players.find((p) => p.profileId === p1.profile.id)?.score).toBe(
+        p1Expected,
+      );
+      const stateAfterFirst = await waitState(ws1, puzzleIndex);
+      expect(stateAfterFirst.board[first.cell]).toBe(first.value);
+
+      const wrongCell = moves[1];
+      const wrongValue = wrongCell.value === 1 ? 2 : 1;
+      ws1.send({
+        type: "sudoku_move",
+        puzzleIndex,
+        cellIndex: wrongCell.cell,
+        value: wrongValue,
+      });
+      const suWrong = await ws1.waitForType("score_update");
+      p1Expected = Math.max(0, p1Expected - 3);
+      expect(suWrong.players.find((p) => p.profileId === p1.profile.id)?.score).toBe(
+        p1Expected,
+      );
+      const stateAfterWrong = await waitState(ws1, puzzleIndex);
+      expect(stateAfterWrong.board[wrongCell.cell] ?? null).toBeNull();
+
+      // Finish the puzzle (the first cell is already filled).
+      const rest = moves.slice(1);
+      for (let i = 0; i < rest.length; i++) {
+        const move = rest[i];
+        const isLast = i === rest.length - 1;
+        ws1.send({
+          type: "sudoku_move",
+          puzzleIndex,
+          cellIndex: move.cell,
+          value: move.value,
+        });
+        const su = await ws1.waitForType("score_update");
+        p1Expected += move.gained;
+        expect(su.players.find((p) => p.profileId === p1.profile.id)?.score).toBe(
+          p1Expected,
+        );
+        const state = await waitState(
+          ws1,
+          isLast
+            ? Math.min(puzzleIndex + 1, SUDOKU_PUZZLES_PER_MATCH - 1)
+            : puzzleIndex,
+        );
+        if (isLast && puzzleIndex < SUDOKU_PUZZLES_PER_MATCH - 1) {
+          expect(state.board.every((cell) => cell === null)).toBe(true);
+        } else if (isLast) {
+          expect(state.completed).toBe(true);
+        } else {
+          expect(state.board[move.cell]).toBe(move.value);
+        }
+      }
+    }
+
+    // Player 2 finishes every puzzle too; the last solver ends the match.
+    for (let puzzleIndex = 0; puzzleIndex < SUDOKU_PUZZLES_PER_MATCH; puzzleIndex++) {
+      const puzzle = generateSudokuPuzzle(puzzleIndex, seed);
+      const plan = solvePlan(puzzle);
+      for (let i = 0; i < plan.length; i++) {
+        const move = plan[i];
+        ws2.send({
+          type: "sudoku_move",
+          puzzleIndex,
+          cellIndex: move.cell,
+          value: move.value,
+        });
+        await ws2.waitForType("score_update");
+        await waitState(
+          ws2,
+          i === plan.length - 1
+            ? Math.min(puzzleIndex + 1, SUDOKU_PUZZLES_PER_MATCH - 1)
+            : puzzleIndex,
+        );
+      }
+    }
+
+    const end1 = await ws1.waitForType("match_end");
+    const end2 = await ws2.waitForType("match_end");
+    expect(end1.reason).toBe("quiz_complete");
+    expect(end2.reason).toBe("quiz_complete");
+    expect(end1.winnerId).toBe(p2.profile.id);
+    expect(end1.tied).toBe(false);
+
+    ws1.close();
+    ws2.close();
+  }, 30_000);
+
+  it("persists per-mode Elo for ranked rooms and exposes deltas in finalScores", async () => {
+    const roomId = "RANKED12";
+    const p1 = await createTestProfile("RankHost");
+    const p2 = await createTestProfile("RankGuest");
+
+    const stub = env.DUEL_ROOM.get(env.DUEL_ROOM.idFromName(roomId));
+    const initRes = await stub.fetch("https://duel-room/init", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        roomId,
+        hostProfileId: p1.profile.id,
+        gameType: "math",
+        ranked: true,
+      }),
+    });
+    expect(initRes.ok).toBe(true);
+
+    const ws1 = await connectWs<DuelServerMessage>(`/ws/room/${roomId}`, p1.token);
+    await ws1.waitForType("room_state");
+    const ws2 = await connectWs<DuelServerMessage>(`/ws/room/${roomId}`, p2.token);
+    await ws2.waitForType("room_state");
+
+    ws1.send({ type: "start_game", gameType: "math" });
+    await ws1.waitForType("game_starting");
+    await ws2.waitForType("game_starting");
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await ws1.waitForType("question");
+    await ws2.waitForType("question");
+
+    // Host answers one correctly; guest answers none -> host wins on timeout.
+    const seed = roomIdToSeed(roomId);
+    ws1.send({
+      type: "answer",
+      questionIndex: 0,
+      selectedOption: generateQuestion(0, seed).answer,
+    });
+    await ws1.waitForType("score_update");
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE room_meta SET ends_at = ?1 WHERE id = 1",
+        Date.now() - 1000
+      );
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    const end = await ws1.waitForType("match_end");
+    expect(end.winnerId).toBe(p1.profile.id);
+    expect(end.finalScores[p1.profile.id].ratingDelta).toBe(16);
+    expect(end.finalScores[p1.profile.id].ratingAfter).toBe(1016);
+    expect(end.finalScores[p2.profile.id].ratingDelta).toBe(-16);
+    expect(end.finalScores[p2.profile.id].ratingAfter).toBe(984);
+
+    const winnerRow = await env.DB.prepare(
+      "SELECT rating, wins, losses FROM player_ratings WHERE profile_id = ?1 AND game_type = 'math'"
+    )
+      .bind(p1.profile.id)
+      .first<{ rating: number; wins: number; losses: number }>();
+    expect(winnerRow).toEqual({ rating: 1016, wins: 1, losses: 0 });
+
+    const loserRow = await env.DB.prepare(
+      "SELECT rating, wins, losses FROM player_ratings WHERE profile_id = ?1 AND game_type = 'math'"
+    )
+      .bind(p2.profile.id)
+      .first<{ rating: number; wins: number; losses: number }>();
+    expect(loserRow).toEqual({ rating: 984, wins: 0, losses: 1 });
+
+    ws1.close();
+    ws2.close();
+  });
+
+  it("relays allowlisted emotes to both players, rejects invalid ones, and rate-limits spam", async () => {
+    const roomId = "EMOTE123";
+    const p1 = await createTestProfile("EmoteHost");
+    const p2 = await createTestProfile("EmoteGuest");
+
+    const ws1 = await connectWs<DuelServerMessage>(`/ws/room/${roomId}`, p1.token);
+    await ws1.waitForType("room_state");
+    const ws2 = await connectWs<DuelServerMessage>(`/ws/room/${roomId}`, p2.token);
+    await ws2.waitForType("room_state");
+
+    ws1.send({ type: "emote", emoji: "🔥" });
+    const [e1, e2] = await Promise.all([
+      ws1.waitForType("emote"),
+      ws2.waitForType("emote"),
+    ]);
+    expect(e1.profileId).toBe(p1.profile.id);
+    expect(e1.emoji).toBe("🔥");
+    expect(e2.emoji).toBe("🔥");
+
+    ws1.send({ type: "emote", emoji: "<script>" });
+    const err = await ws1.waitForType("error");
+    expect(err.code).toBe("INVALID_EMOTE");
+
+    // Park the rate-limit clock far ahead, then prove a second emote inside
+    // the window is dropped: the ping's pong guarantees the emote was handled.
+    const stub = env.DUEL_ROOM.get(env.DUEL_ROOM.idFromName(roomId));
+    const pinned = 9_999_999_999_999;
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec(
+        "UPDATE players SET last_emote_at = ?1 WHERE profile_id = ?2",
+        pinned,
+        p1.profile.id
+      );
+    });
+    ws1.send({ type: "emote", emoji: "😂" });
+    ws1.send({ type: "ping" });
+    await ws1.waitForType("pong");
+    await runInDurableObject(stub, async (_instance, state) => {
+      const row = state.storage.sql
+        .exec<{ last_emote_at: number }>(
+          "SELECT last_emote_at FROM players WHERE profile_id = ?1",
+          p1.profile.id
+        )
+        .toArray()[0];
+      expect(row.last_emote_at).toBe(pinned);
+    });
 
     ws1.close();
     ws2.close();
