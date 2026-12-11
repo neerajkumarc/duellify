@@ -16,6 +16,7 @@ export const palette = {
   green: "#3BF0A0", // Mint green
   purple: "#C8B4F8", // Soft purple
   orange: "#FF6B2B", // Hot orange
+  darkOrange: "#D95D1E", // Unblock blocks
   blue: "#4DAAFF", // Electric blue
   yellow: "#FFE135", // Loud yellow
 

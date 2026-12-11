@@ -5,7 +5,7 @@ import type { Env } from "../env";
 import { generateRoomCode, jsonResponse, parseJsonBody } from "../utils/http";
 
 function isGameType(value: unknown): value is GameType {
-  return value === "math" || value === "tug" || value === "quiz" || value === "flags" || value === "ttt" || value === "sudoku";
+  return value === "math" || value === "tug" || value === "quiz" || value === "flags" || value === "ttt" || value === "sudoku" || value === "unblock";
 }
 
 export async function handleRoomsRoute(

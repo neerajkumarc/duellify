@@ -9,6 +9,15 @@ import {
   generateSudokuPuzzle,
 } from "../../../shared/sudoku";
 import {
+  UNBLOCK_HINT_MOVE_PENALTY,
+  UNBLOCK_HINTS_PER_PUZZLE,
+  UNBLOCK_PUZZLES_PER_MATCH,
+  applyUnblockMove,
+  generateUnblockPuzzle,
+  isUnblockSolved,
+  type UnblockBlock,
+} from "../../../shared/unblock";
+import {
   FLAG_QUESTION_COUNT,
   MODE_DURATION_MS,
   isEmote,
@@ -23,6 +32,7 @@ import {
   type RematchState,
   type SudokuState,
   type TttSnapshot,
+  type UnblockState,
   type RoomPhase,
 } from "../../../shared/protocol";
 import { generateFlagQuestions } from "../../../shared/flags";
@@ -128,6 +138,20 @@ type SudokuProgressRow = {
   board_json: string;
 };
 
+type UnblockProgressRow = {
+  profile_id: string;
+  puzzle_index: number;
+  blocks_json: string;
+  initial_blocks_json: string;
+  history_json: string;
+  optimal_moves: number;
+  puzzle_moves: number;
+  total_moves: number;
+  hints_used: number;
+  hints_total: number;
+  last_solve_at: number;
+};
+
 type D1ProfileStatsRow = {
   id: string;
   wins: number;
@@ -206,12 +230,19 @@ function resolveConfig(
     // old 15–30 selector could be exhausted by the faster player. The pool
     // size is not configurable; the timer ends the match.
     nextCount = FLAG_QUESTION_COUNT;
-  } else if (nextGameType === "sudoku") {
+  } else if (nextGameType === "sudoku" || nextGameType === "unblock") {
     // Exactly 3 puzzles per match; question_count carries the puzzle total.
-    nextCount = SUDOKU_PUZZLES_PER_MATCH;
+    nextCount =
+      nextGameType === "sudoku"
+        ? SUDOKU_PUZZLES_PER_MATCH
+        : UNBLOCK_PUZZLES_PER_MATCH;
   } else if (msg.questionCount !== undefined) {
     nextCount = clampQuestionCount(msg.questionCount, meta.question_count);
-  } else if (meta.game_type === "ttt" || meta.game_type === "sudoku") {
+  } else if (
+    meta.game_type === "ttt" ||
+    meta.game_type === "sudoku" ||
+    meta.game_type === "unblock"
+  ) {
     // Switching away from a fixed-count mode: meta.question_count holds
     // rounds/puzzles, not quiz questions.
     nextCount = MIN_QUIZ_QUESTIONS;
@@ -356,6 +387,20 @@ export class DuelRoom extends DurableObject<Env> {
         board_json TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS unblock_progress (
+        profile_id TEXT PRIMARY KEY,
+        puzzle_index INTEGER NOT NULL,
+        blocks_json TEXT NOT NULL,
+        initial_blocks_json TEXT NOT NULL,
+        history_json TEXT NOT NULL,
+        optimal_moves INTEGER NOT NULL DEFAULT 0,
+        puzzle_moves INTEGER NOT NULL DEFAULT 0,
+        total_moves INTEGER NOT NULL DEFAULT 0,
+        hints_used INTEGER NOT NULL DEFAULT 0,
+        hints_total INTEGER NOT NULL DEFAULT 0,
+        last_solve_at INTEGER NOT NULL DEFAULT 0
+      );
+
     `);
     // Existing rooms predate these columns: CREATE TABLE IF NOT EXISTS does
     // not add them, so migrate guarded.
@@ -432,6 +477,7 @@ export class DuelRoom extends DurableObject<Env> {
       questionsAnswered: p.questions_answered,
       questionIndex: p.question_index,
       rematchState: p.rematch_state as RematchState,
+      ...this.unblockSnapshotFields(p),
     };
   }
 
@@ -682,6 +728,203 @@ export class DuelRoom extends DurableObject<Env> {
     this.send(ws, { type: "sudoku_state", ...state, serverTime: now });
   }
 
+  // --- Unblock progress (per-player rows in unblock_progress) ----------
+  // Move counts are monotonic: undo/restart never refund the match total,
+  // and each hint adds UNBLOCK_HINT_MOVE_PENALTY to the tiebreak total.
+  // adjustedMoves = totalMoves + hintsTotal * penalty; score follows the
+  // same formula (1000 per solve, floored at 0) purely for display.
+
+  private unblockAdjustedMoves(row: UnblockProgressRow): number {
+    return row.total_moves + row.hints_total * UNBLOCK_HINT_MOVE_PENALTY;
+  }
+
+  private unblockScore(puzzlesSolved: number, adjustedMoves: number): number {
+    return Math.max(0, puzzlesSolved * 1000 - adjustedMoves);
+  }
+
+  private getUnblockProgress(profileId: string): UnblockProgressRow | null {
+    const rows = this.ctx.storage.sql
+      .exec<UnblockProgressRow>(
+        "SELECT * FROM unblock_progress WHERE profile_id = ?1",
+        profileId,
+      )
+      .toArray();
+    return rows[0] ?? null;
+  }
+
+  private parseUnblockBlocks(json: string): UnblockBlock[] | null {
+    try {
+      const parsed = JSON.parse(json) as unknown;
+      if (!Array.isArray(parsed)) return null;
+      const blocks: UnblockBlock[] = [];
+      for (const item of parsed) {
+        const b = item as Partial<UnblockBlock>;
+        if (
+          typeof b?.id !== "number" ||
+          typeof b?.x !== "number" ||
+          typeof b?.y !== "number" ||
+          typeof b?.len !== "number" ||
+          typeof b?.horizontal !== "boolean"
+        ) {
+          return null;
+        }
+        blocks.push({
+          id: b.id,
+          x: b.x,
+          y: b.y,
+          len: b.len,
+          horizontal: b.horizontal,
+        });
+      }
+      return blocks;
+    } catch {
+      return null;
+    }
+  }
+
+  private parseUnblockHistory(json: string): UnblockBlock[][] {
+    try {
+      const parsed = JSON.parse(json) as unknown;
+      if (!Array.isArray(parsed)) return [];
+      const out: UnblockBlock[][] = [];
+      for (const entry of parsed) {
+        const blocks = this.parseUnblockBlocks(JSON.stringify(entry));
+        if (blocks) out.push(blocks);
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  private resetUnblockProgress(seed: number): void {
+    this.ctx.storage.sql.exec("DELETE FROM unblock_progress");
+    // Puzzle 0 is generated once here (identical for both players) so the
+    // per-move path never pays generation cost on echoes.
+    const puzzle = generateUnblockPuzzle(0, seed);
+    const blocksJson = JSON.stringify(puzzle.blocks);
+    for (const p of this.getPlayers()) {
+      this.ctx.storage.sql.exec(
+        `INSERT INTO unblock_progress
+         (profile_id, puzzle_index, blocks_json, initial_blocks_json,
+          history_json, optimal_moves, puzzle_moves, total_moves,
+          hints_used, hints_total, last_solve_at)
+         VALUES (?1, 0, ?2, ?2, '[]', ?3, 0, 0, 0, 0, 0)`,
+        p.profile_id,
+        blocksJson,
+        puzzle.optimalMoves,
+      );
+    }
+  }
+
+  private persistUnblockProgress(
+    profileId: string,
+    values: {
+      puzzleIndex: number;
+      blocks: UnblockBlock[];
+      initialBlocks: UnblockBlock[];
+      history: UnblockBlock[][];
+      optimalMoves: number;
+      puzzleMoves: number;
+      totalMoves: number;
+      hintsUsed: number;
+      hintsTotal: number;
+      lastSolveAt: number;
+    },
+  ): void {
+    this.ctx.storage.sql.exec(
+      `UPDATE unblock_progress
+       SET puzzle_index = ?1, blocks_json = ?2, initial_blocks_json = ?3,
+           history_json = ?4, optimal_moves = ?5, puzzle_moves = ?6,
+           total_moves = ?7, hints_used = ?8, hints_total = ?9,
+           last_solve_at = ?10
+       WHERE profile_id = ?11`,
+      values.puzzleIndex,
+      JSON.stringify(values.blocks),
+      JSON.stringify(values.initialBlocks),
+      JSON.stringify(values.history),
+      values.optimalMoves,
+      values.puzzleMoves,
+      values.totalMoves,
+      values.hintsUsed,
+      values.hintsTotal,
+      values.lastSolveAt,
+      profileId,
+    );
+  }
+
+  private buildUnblockState(
+    meta: RoomMetaRow,
+    player: PlayerRow,
+  ): UnblockState | null {
+    let row = this.getUnblockProgress(player.profile_id);
+    if (!row) {
+      // Player joined after the match-start reset (no row yet): deal the
+      // puzzle their solved-count points at, with fresh counters.
+      const puzzleIndex = Math.min(
+        UNBLOCK_PUZZLES_PER_MATCH - 1,
+        Math.max(0, player.questions_answered),
+      );
+      const puzzle = generateUnblockPuzzle(puzzleIndex, meta.seed);
+      const blocksJson = JSON.stringify(puzzle.blocks);
+      this.ctx.storage.sql.exec(
+        `INSERT INTO unblock_progress
+         (profile_id, puzzle_index, blocks_json, initial_blocks_json,
+          history_json, optimal_moves, puzzle_moves, total_moves,
+          hints_used, hints_total, last_solve_at)
+         VALUES (?1, ?2, ?3, ?3, '[]', ?4, 0, 0, 0, 0, 0)`,
+        player.profile_id,
+        puzzleIndex,
+        blocksJson,
+        puzzle.optimalMoves,
+      );
+      row = this.getUnblockProgress(player.profile_id);
+      if (!row) return null;
+    }
+    const puzzleIndex = Math.min(
+      UNBLOCK_PUZZLES_PER_MATCH - 1,
+      Math.max(0, Math.trunc(row.puzzle_index)),
+    );
+    return {
+      puzzleIndex,
+      blocks:
+        this.parseUnblockBlocks(row.blocks_json) ??
+        this.parseUnblockBlocks(row.initial_blocks_json) ??
+        [],
+      optimalMoves: row.optimal_moves,
+      puzzlesTotal: UNBLOCK_PUZZLES_PER_MATCH,
+      completed: player.questions_answered >= UNBLOCK_PUZZLES_PER_MATCH,
+      puzzleMoves: row.puzzle_moves,
+      totalMoves: row.total_moves,
+      adjustedMoves: this.unblockAdjustedMoves(row),
+      hintsUsed: row.hints_used,
+    };
+  }
+
+  private sendUnblockState(
+    ws: WebSocket,
+    meta: RoomMetaRow,
+    player: PlayerRow,
+    now: number,
+  ): void {
+    const state = this.buildUnblockState(meta, player);
+    if (!state) return;
+    this.send(ws, { type: "unblock_state", ...state, serverTime: now });
+  }
+
+  // Opponent-visible unblock progress for snapshots/score updates. Only set
+  // in unblock mode; other modes omit the fields entirely.
+  private unblockSnapshotFields(
+    p: PlayerRow,
+  ): { puzzlesSolved?: number; adjustedMoves?: number } {
+    if (this.getRoomMeta()?.game_type !== "unblock") return {};
+    const row = this.getUnblockProgress(p.profile_id);
+    return {
+      puzzlesSolved: p.questions_answered,
+      adjustedMoves: row ? this.unblockAdjustedMoves(row) : 0,
+    };
+  }
+
   private broadcastScoreUpdate(now: number): void {
     const players = this.getPlayers();
     this.broadcast({
@@ -692,6 +935,7 @@ export class DuelRoom extends DurableObject<Env> {
         streak: p.streak,
         pullCount: p.pull_count,
         questionsAnswered: p.questions_answered,
+        ...this.unblockSnapshotFields(p),
       })),
       netRopePosition: this.computeNetRopePosition(players),
       serverTime: now,
@@ -703,7 +947,11 @@ export class DuelRoom extends DurableObject<Env> {
     index: number,
     includeNext = true,
   ): QuestionPayload | null {
-    if (meta.game_type === "ttt" || meta.game_type === "sudoku") {
+    if (
+      meta.game_type === "ttt" ||
+      meta.game_type === "sudoku" ||
+      meta.game_type === "unblock"
+    ) {
       return null;
     }
     if (isStoredQuestionMode(meta.game_type) && index >= meta.question_count) {
@@ -973,7 +1221,9 @@ export class DuelRoom extends DurableObject<Env> {
             ? FLAG_QUESTION_COUNT
             : initialGameType === "sudoku"
               ? SUDOKU_PUZZLES_PER_MATCH
-              : clampQuestionCount(input.questionCount, MIN_QUIZ_QUESTIONS),
+              : initialGameType === "unblock"
+                ? UNBLOCK_PUZZLES_PER_MATCH
+                : clampQuestionCount(input.questionCount, MIN_QUIZ_QUESTIONS),
         Date.now(),
         input.ranked === true,
       );
@@ -1096,7 +1346,9 @@ export class DuelRoom extends DurableObject<Env> {
             ? DEFAULT_TTT_ROUNDS
             : initialGameType === "sudoku"
               ? SUDOKU_PUZZLES_PER_MATCH
-              : MIN_QUIZ_QUESTIONS,
+              : initialGameType === "unblock"
+                ? UNBLOCK_PUZZLES_PER_MATCH
+                : MIN_QUIZ_QUESTIONS,
           now,
         );
       } else if (meta.phase === "lobby") {
@@ -1166,6 +1418,9 @@ export class DuelRoom extends DurableObject<Env> {
       );
       if (meta.phase === "playing" && meta.game_type === "sudoku") {
         this.sendSudokuState(server, meta, currentPlayer, now);
+      }
+      if (meta.phase === "playing" && meta.game_type === "unblock") {
+        this.sendUnblockState(server, meta, currentPlayer, now);
       }
 
       this.broadcast(
@@ -1261,6 +1516,12 @@ export class DuelRoom extends DurableObject<Env> {
           break;
         case "sudoku_move":
           await this.handleSudokuMove(ws, meta, player, parsed, now);
+          break;
+        case "unblock_move":
+        case "unblock_undo":
+        case "unblock_restart":
+        case "unblock_hint":
+          await this.handleUnblockAction(ws, meta, player, parsed, now);
           break;
         case "rematch_decline":
           this.handleRematchDecline(ws, meta, player, now);
@@ -1363,6 +1624,9 @@ export class DuelRoom extends DurableObject<Env> {
     );
     if (updatedMeta.phase === "playing" && updatedMeta.game_type === "sudoku") {
       this.sendSudokuState(ws, updatedMeta, updatedPlayer, now);
+    }
+    if (updatedMeta.phase === "playing" && updatedMeta.game_type === "unblock") {
+      this.sendUnblockState(ws, updatedMeta, updatedPlayer, now);
     }
   }
 
@@ -1631,6 +1895,9 @@ export class DuelRoom extends DurableObject<Env> {
     if (gameType === "sudoku") {
       this.resetSudokuProgress();
     }
+    if (gameType === "unblock") {
+      this.resetUnblockProgress(seed);
+    }
 
     this.ctx.storage.sql.exec(
       `UPDATE room_meta
@@ -1696,6 +1963,19 @@ export class DuelRoom extends DurableObject<Env> {
         }
       }
     }
+
+    if (gameType === "unblock") {
+      const players = this.getPlayers();
+      for (const ws of this.ctx.getWebSockets()) {
+        const attachment = ws.deserializeAttachment() as SocketAttachment | null;
+        const player = attachment?.profileId
+          ? players.find((p) => p.profile_id === attachment.profileId)
+          : undefined;
+        if (player) {
+          this.sendUnblockState(ws, updatedMeta, player, now);
+        }
+      }
+    }
   }
 
   private async handleAnswer(
@@ -1705,7 +1985,11 @@ export class DuelRoom extends DurableObject<Env> {
     msg: Extract<DuelClientMessage, { type: "answer" }>,
     now: number,
   ): Promise<void> {
-    if (meta.game_type === "ttt" || meta.game_type === "sudoku") {
+    if (
+      meta.game_type === "ttt" ||
+      meta.game_type === "sudoku" ||
+      meta.game_type === "unblock"
+    ) {
       this.sendError(
         ws,
         "INVALID_MODE",
@@ -2280,6 +2564,218 @@ export class DuelRoom extends DurableObject<Env> {
         await this.finishMatch({ reason: "quiz_complete", now });
       }
     }
+  }
+
+  // Unblock actions share one handler: every path re-validates against the
+  // stored board, persists, broadcasts score/progress, and echoes the
+  // actor's authoritative state. Moves are per-cell; undo/restart never
+  // refund the match total; a hint costs UNBLOCK_HINT_MOVE_PENALTY adjusted
+  // moves (the client computes the BFS hint itself — server only counts,
+  // same friendly-trust tradeoff as quiz answers shipping correctAnswer).
+  private async handleUnblockAction(
+    ws: WebSocket,
+    meta: RoomMetaRow,
+    player: PlayerRow,
+    msg: Extract<
+      DuelClientMessage,
+      {
+        type: "unblock_move" | "unblock_undo" | "unblock_restart" | "unblock_hint";
+      }
+    >,
+    now: number,
+  ): Promise<void> {
+    if (meta.game_type !== "unblock") {
+      this.sendError(ws, "INVALID_MODE", "Unblock moves are only valid in unblock mode", now);
+      return;
+    }
+    if (meta.phase !== "playing") {
+      this.sendError(ws, "NOT_PLAYING", "Match is not currently playing", now);
+      return;
+    }
+    if (meta.started_at === null || now < meta.started_at) {
+      this.sendError(ws, "MATCH_NOT_STARTED", "Match countdown has not finished", now);
+      return;
+    }
+    if (meta.ends_at !== null && now > meta.ends_at + ANSWER_GRACE_MS) {
+      this.sendError(ws, "TIME_EXPIRED", "Match time has expired", now);
+      return;
+    }
+    if (player.questions_answered >= UNBLOCK_PUZZLES_PER_MATCH) {
+      this.sendError(ws, "ALREADY_FINISHED", "All puzzles are already solved", now);
+      return;
+    }
+    const row = this.getUnblockProgress(player.profile_id);
+    if (!row) {
+      this.sendError(ws, "ROOM_NOT_FOUND", "Unblock progress does not exist", now);
+      return;
+    }
+    if (
+      typeof msg.puzzleIndex !== "number" ||
+      !Number.isInteger(msg.puzzleIndex) ||
+      msg.puzzleIndex !== row.puzzle_index
+    ) {
+      this.sendError(ws, "INVALID_PUZZLE_INDEX", "Unexpected puzzleIndex", now);
+      return;
+    }
+
+    const resync = () => {
+      const updated = this.getPlayer(player.profile_id);
+      if (updated) this.sendUnblockState(ws, meta, updated, now);
+    };
+
+    let blocks =
+      this.parseUnblockBlocks(row.blocks_json) ??
+      this.parseUnblockBlocks(row.initial_blocks_json) ??
+      [];
+    const initialBlocks =
+      this.parseUnblockBlocks(row.initial_blocks_json) ?? blocks;
+    let history = this.parseUnblockHistory(row.history_json);
+    let puzzleIndex = row.puzzle_index;
+    let optimalMoves = row.optimal_moves;
+    let puzzleMoves = row.puzzle_moves;
+    let totalMoves = row.total_moves;
+    let hintsUsed = row.hints_used;
+    let hintsTotal = row.hints_total;
+    let lastSolveAt = row.last_solve_at;
+    let solvedNow = player.questions_answered;
+
+    if (msg.type === "unblock_hint") {
+      if (hintsUsed >= UNBLOCK_HINTS_PER_PUZZLE) {
+        this.sendError(ws, "HINT_LIMIT", "No hints left for this puzzle", now);
+        resync();
+        return;
+      }
+      hintsUsed += 1;
+      hintsTotal += 1;
+    } else if (msg.type === "unblock_undo") {
+      const previous = history.pop();
+      if (!previous) {
+        this.sendError(ws, "NOTHING_TO_UNDO", "Nothing to undo", now);
+        resync();
+        return;
+      }
+      blocks = previous;
+      // Move totals intentionally unchanged: undo never refunds.
+    } else if (msg.type === "unblock_restart") {
+      blocks = initialBlocks.map((b) => ({ ...b }));
+      history = [];
+      puzzleMoves = 0;
+      hintsUsed = 0;
+      // totalMoves / hintsTotal intentionally kept: spent moves stay spent.
+    } else {
+      const { blockId, toX, toY } = msg;
+      if (
+        typeof blockId !== "number" ||
+        !Number.isInteger(blockId) ||
+        typeof toX !== "number" ||
+        !Number.isInteger(toX) ||
+        typeof toY !== "number" ||
+        !Number.isInteger(toY)
+      ) {
+        this.sendError(ws, "INVALID_MOVE", "Invalid block move", now);
+        resync();
+        return;
+      }
+      const block = blocks.find((b) => b.id === blockId);
+      const next = block
+        ? applyUnblockMove(blocks, blockId, toX, toY)
+        : null;
+      if (!block || !next) {
+        this.sendError(ws, "INVALID_MOVE", "Illegal block move", now);
+        resync();
+        return;
+      }
+      const dist = Math.abs(toX - block.x) + Math.abs(toY - block.y);
+      history = [...history, blocks.map((b) => ({ ...b }))].slice(-300);
+      blocks = next;
+      puzzleMoves += dist;
+      totalMoves += dist;
+
+      if (isUnblockSolved(blocks)) {
+        solvedNow = row.puzzle_index + 1;
+        lastSolveAt = now;
+        if (solvedNow < UNBLOCK_PUZZLES_PER_MATCH) {
+          // Deal the next puzzle now; the client flashes the solved board
+          // briefly, then adopts this state (see unblock_state stash).
+          const puzzle = generateUnblockPuzzle(solvedNow, meta.seed);
+          puzzleIndex = solvedNow;
+          blocks = puzzle.blocks;
+          history = [];
+          optimalMoves = puzzle.optimalMoves;
+          puzzleMoves = 0;
+          hintsUsed = 0;
+        } else {
+          history = [];
+        }
+      }
+    }
+
+    const adjusted = totalMoves + hintsTotal * UNBLOCK_HINT_MOVE_PENALTY;
+    this.persistUnblockProgress(player.profile_id, {
+      puzzleIndex,
+      blocks,
+      initialBlocks:
+        msg.type === "unblock_move" && puzzleIndex !== row.puzzle_index
+          ? blocks
+          : initialBlocks,
+      history,
+      optimalMoves,
+      puzzleMoves,
+      totalMoves,
+      hintsUsed,
+      hintsTotal,
+      lastSolveAt,
+    });
+    this.ctx.storage.sql.exec(
+      `UPDATE players
+       SET score = ?1, questions_answered = ?2, last_answer_at = ?3
+       WHERE profile_id = ?4`,
+      this.unblockScore(solvedNow, adjusted),
+      solvedNow,
+      now,
+      player.profile_id,
+    );
+    this.ctx.storage.sql.exec(
+      "UPDATE room_meta SET last_activity_at = ?1 WHERE id = 1",
+      now,
+    );
+
+    this.broadcastScoreUpdate(now);
+    resync();
+
+    if (solvedNow >= UNBLOCK_PUZZLES_PER_MATCH) {
+      // First to solve all 3 wins instantly, whatever the move counts.
+      await this.finishMatch({
+        reason: "unblock_complete",
+        now,
+        forcedWinnerId: player.profile_id,
+      });
+    }
+  }
+
+  // Timeout winner for unblock: most puzzles solved, then earliest final
+  // solve, then fewest adjusted moves. No solves by anyone = draw.
+  private unblockTimeoutWinner(players: PlayerRow[]): string | null {
+    if (players.length < 2) return players[0]?.profile_id ?? null;
+    const entries = players.map((p) => {
+      const row = this.getUnblockProgress(p.profile_id);
+      return {
+        profileId: p.profile_id,
+        solved: p.questions_answered,
+        lastSolveAt: row?.last_solve_at ?? 0,
+        adjusted: row ? this.unblockAdjustedMoves(row) : 0,
+      };
+    });
+    const maxSolved = Math.max(...entries.map((e) => e.solved));
+    if (maxSolved <= 0) return null;
+    let tied = entries.filter((e) => e.solved === maxSolved);
+    if (tied.length === 1) return tied[0].profileId;
+    const minLast = Math.min(...tied.map((e) => e.lastSolveAt));
+    tied = tied.filter((e) => e.lastSolveAt === minLast);
+    if (tied.length === 1) return tied[0].profileId;
+    const minAdjusted = Math.min(...tied.map((e) => e.adjusted));
+    tied = tied.filter((e) => e.adjusted === minAdjusted);
+    return tied.length === 1 ? tied[0].profileId : null;
   }
 
   private async handleRematchRequest(
@@ -2999,6 +3495,20 @@ export class DuelRoom extends DurableObject<Env> {
             await this.scheduleNextAlarm();
             return;
           }
+          if (updatedMeta.game_type === "unblock") {
+            for (const ws of this.ctx.getWebSockets()) {
+              const attachment =
+                ws.deserializeAttachment() as SocketAttachment | null;
+              if (!attachment?.profileId) continue;
+              const player = players.find(
+                (p) => p.profile_id === attachment.profileId,
+              );
+              if (!player) continue;
+              this.sendUnblockState(ws, updatedMeta, player, now);
+            }
+            await this.scheduleNextAlarm();
+            return;
+          }
           for (const ws of this.ctx.getWebSockets()) {
             const attachment =
               ws.deserializeAttachment() as SocketAttachment | null;
@@ -3044,6 +3554,10 @@ export class DuelRoom extends DurableObject<Env> {
           await this.finishMatch({
             reason: "timeout",
             now,
+            forcedWinnerId:
+              meta.game_type === "unblock"
+                ? this.unblockTimeoutWinner(players)
+                : undefined,
           });
           return;
         }

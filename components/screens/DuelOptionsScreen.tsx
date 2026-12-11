@@ -50,10 +50,10 @@ export function DuelOptionsScreen({
 
         <Animated.View entering={FadeIn.springify()} style={{ marginBottom: spacing.md }}>
           <Text style={[styles.title, { color: colors.white, fontSize: 36, lineHeight: 36 }]}>
-            {selectedGame === "tug" ? "PLAY TUG" : selectedGame === "quiz" ? "PLAY AI" : selectedGame === "flags" ? "PLAY FLAGS" : selectedGame === "ttt" ? "PLAY TIC TAC" : selectedGame === "sudoku" ? "PLAY SUDOKU" : "PLAY MATH"}
+            {selectedGame === "tug" ? "PLAY TUG" : selectedGame === "quiz" ? "PLAY AI" : selectedGame === "flags" ? "PLAY FLAGS" : selectedGame === "ttt" ? "PLAY TIC TAC" : selectedGame === "sudoku" ? "PLAY SUDOKU" : selectedGame === "unblock" ? "PLAY UNBLOCK" : "PLAY MATH"}
           </Text>
-          <Text style={[styles.title, { color: selectedGame === "tug" ? colors.orange : selectedGame === "quiz" ? colors.blue : selectedGame === "flags" ? colors.yellow : selectedGame === "ttt" ? colors.green : selectedGame === "sudoku" ? colors.green : colors.purple, fontSize: 48, lineHeight: 48 }]}>
-            {selectedGame === "tug" ? "OF WAR 🪢" : selectedGame === "quiz" ? "TOPIC QUIZ 🧠" : selectedGame === "flags" ? "GUESSING 🌍" : selectedGame === "ttt" ? "TOE ❌⭕" : selectedGame === "sudoku" ? "4x4 🔢" : "DUEL ⚔️"}
+          <Text style={[styles.title, { color: selectedGame === "tug" ? colors.orange : selectedGame === "quiz" ? colors.blue : selectedGame === "flags" ? colors.yellow : selectedGame === "ttt" ? colors.green : selectedGame === "sudoku" ? colors.green : selectedGame === "unblock" ? colors.wrong : colors.purple, fontSize: 48, lineHeight: 48 }]}>
+            {selectedGame === "tug" ? "OF WAR 🪢" : selectedGame === "quiz" ? "TOPIC QUIZ 🧠" : selectedGame === "flags" ? "GUESSING 🌍" : selectedGame === "ttt" ? "TOE ❌⭕" : selectedGame === "sudoku" ? "4x4 🔢" : selectedGame === "unblock" ? "ESCAPE 🧱" : "DUEL ⚔️"}
           </Text>
         </Animated.View>
 

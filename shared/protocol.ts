@@ -1,4 +1,6 @@
-export const GAME_TYPES = ["math", "tug", "quiz", "flags", "ttt", "sudoku"] as const;
+import type { UnblockBlock } from "./unblock";
+
+export const GAME_TYPES = ["math", "tug", "quiz", "flags", "ttt", "sudoku", "unblock"] as const;
 export type GameType = (typeof GAME_TYPES)[number];
 
 export function isGameType(value: unknown): value is GameType {
@@ -16,7 +18,7 @@ export function isEmote(value: unknown): value is Emote {
 export type RoomPhase = "lobby" | "countdown" | "playing" | "finished";
 export type PresenceStatus = "idle" | "in-lobby" | "in-game";
 export type RematchState = "none" | "requested" | "declined";
-export type MatchEndReason = "timeout" | "tug_win" | "quiz_complete" | "forfeit" | "ttt_complete";
+export type MatchEndReason = "timeout" | "tug_win" | "quiz_complete" | "forfeit" | "ttt_complete" | "unblock_complete";
 
 // Flags questions are always dealt from this fixed-size seeded pool: far more
 // than anyone can answer in the mode duration, so neither player can run out
@@ -32,6 +34,7 @@ export const MODE_DURATION_MS: Record<GameType, number> = {
   flags: 180_000,
   ttt: 180_000,
   sudoku: 180_000,
+  unblock: 180_000,
 };
 
 export interface TttSnapshot {
@@ -57,6 +60,23 @@ export interface SudokuState {
   board: Array<number | null>;
   puzzlesTotal: number;
   completed: boolean;
+}
+
+// One player's view of an unblock duel: the board is per-player (each races
+// the same seeded puzzle sequence at their own pace). Move counts are
+// per-cell stepped; adjustedMoves (totalMoves + hint penalties) is the
+// timeout tiebreak. The client re-derives puzzles locally from the room seed
+// (shared/unblock) for instant drags/hints; the DuelRoom stays authoritative.
+export interface UnblockState {
+  puzzleIndex: number;
+  blocks: UnblockBlock[];
+  optimalMoves: number;
+  puzzlesTotal: number;
+  completed: boolean;
+  puzzleMoves: number;
+  totalMoves: number;
+  adjustedMoves: number;
+  hintsUsed: number;
 }
 
 export interface QuestionPayload {
@@ -89,6 +109,10 @@ export interface DuelPlayerSnapshot {
   questionsAnswered: number;
   questionIndex: number;
   rematchState: RematchState;
+  // Unblock only: puzzles solved so far and tiebreak moves (kept current on
+  // every action, unlike the questionsAnswered-versioned score fields).
+  puzzlesSolved?: number;
+  adjustedMoves?: number;
 }
 
 export interface FinalPlayerScore {
@@ -151,6 +175,25 @@ export type DuelClientMessage =
       puzzleIndex: number;
       cellIndex: number;
       value: number;
+    }
+  | {
+      type: "unblock_move";
+      puzzleIndex: number;
+      blockId: number;
+      toX: number;
+      toY: number;
+    }
+  | {
+      type: "unblock_undo";
+      puzzleIndex: number;
+    }
+  | {
+      type: "unblock_restart";
+      puzzleIndex: number;
+    }
+  | {
+      type: "unblock_hint";
+      puzzleIndex: number;
     }
   | {
       type: "rematch_request";
@@ -248,6 +291,10 @@ export type DuelServerMessage =
       type: "sudoku_state";
       serverTime: number;
     } & SudokuState)
+  | ({
+      type: "unblock_state";
+      serverTime: number;
+    } & UnblockState)
   | {
       type: "score_update";
       players: Array<{
@@ -256,6 +303,8 @@ export type DuelServerMessage =
         streak: number;
         pullCount: number;
         questionsAnswered: number;
+        puzzlesSolved?: number;
+        adjustedMoves?: number;
       }>;
       netRopePosition: number;
       serverTime: number;

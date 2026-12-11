@@ -27,7 +27,9 @@ import {
     type RoomPhase,
     type SudokuState,
     type TttSnapshot,
+    type UnblockState,
 } from "@/lib/realtime";
+import { UnblockBoard } from "../../components/UnblockBoard";
 import { colors, layout, spacing , overlay } from "../../constants/theme";
 import { CTAButton, AnswerButton } from "../../components/ui/Button";
 import { Confetti } from "../../components/ui/Confetti";
@@ -42,6 +44,14 @@ import {
     nextSudokuEmptyCell,
     type SudokuPuzzle,
 } from "../../shared/sudoku";
+import {
+    applyUnblockMove,
+    findUnblockHint,
+    isUnblockSolved,
+    UNBLOCK_HINT_MOVE_PENALTY,
+    UNBLOCK_HINTS_PER_PUZZLE,
+    type UnblockBlock,
+} from "../../shared/unblock";
 import { isSoundMuted, playSound, setSoundMuted } from "../../lib/sounds";
 
 const TUG_WIN_THRESHOLD = 5;
@@ -161,6 +171,13 @@ export default function DuelScreen() {
     const [sudokuSelectedCell, setSudokuSelectedCell] = useState<number | null>(null);
     const [sudokuWrongCell, setSudokuWrongCell] = useState<number | null>(null);
     const [sudokuFlashCells, setSudokuFlashCells] = useState<number[]>([]);
+    const [unblockState, setUnblockState] = useState<UnblockState | null>(null);
+    const [unblockFlash, setUnblockFlash] = useState(false);
+    const [unblockHint, setUnblockHint] = useState<{
+        blockId: number;
+        arrow: string;
+    } | null>(null);
+    const [oppUnblock, setOppUnblock] = useState({ solved: 0, adjusted: 0 });
 
     // Opponent & Rematch State
     const [opponent, setOpponent] = useState<DuelPlayerSnapshot | null>(null);
@@ -196,6 +213,15 @@ export default function DuelScreen() {
     const sudokuAdvanceTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const sudokuStashedAdvanceRef = useRef<SudokuState | null>(null);
     const sudokuFlashTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    // Unblock refs mirror the latest render (same stale-closure reason as
+    // sudoku): drag handlers + WS echoes must read fresh board/flash state.
+    const unblockStateRef = useRef<UnblockState | null>(null);
+    const unblockFlashRef = useRef(false);
+    const unblockStashRef = useRef<UnblockState | null>(null);
+    const unblockAdvanceTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const unblockHintTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const unblockHistoryRef = useRef<UnblockBlock[][]>([]);
+    const unblockInitialRef = useRef<UnblockBlock[]>([]);
     const scoreRef = useRef<number>(0);
     const pullCountRef = useRef<number>(0);
     const flashTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -256,6 +282,7 @@ export default function DuelScreen() {
     activeGameTypeRef.current = activeGameType;
     sudokuStateRef.current = sudokuState;
     sudokuSelectedCellRef.current = sudokuSelectedCell;
+    unblockStateRef.current = unblockState;
     scoreRef.current = score;
     pullCountRef.current = pullCount;
 
@@ -395,6 +422,90 @@ export default function DuelScreen() {
         // Otherwise selection (and any in-progress flash) is untouched.
     }, [scheduleSudokuAdvance, setSudokuSelection]);
 
+    // --- Unblock local-first helpers -------------------------------------
+    // Drags paint instantly from the shared validator; the server echo is
+    // authoritative and merges without reflowing. On a solve the solved
+    // board flashes for 700ms while the server's next-puzzle state is
+    // stashed (generation there takes a beat); adoption then swaps boards.
+    const adoptUnblockState = useCallback((incoming: UnblockState) => {
+        const prev = unblockStateRef.current;
+        unblockStateRef.current = incoming;
+        setUnblockState(incoming);
+        if (!prev || prev.puzzleIndex !== incoming.puzzleIndex) {
+            unblockHistoryRef.current = [];
+            unblockInitialRef.current = incoming.blocks.map((b) => ({ ...b }));
+            setUnblockHint(null);
+        }
+    }, []);
+
+    const clearUnblockTransient = useCallback(() => {
+        if (unblockAdvanceTimeoutRef.current !== null) {
+            clearTimeout(unblockAdvanceTimeoutRef.current);
+            unblockAdvanceTimeoutRef.current = null;
+        }
+        if (unblockHintTimeoutRef.current !== null) {
+            clearTimeout(unblockHintTimeoutRef.current);
+            unblockHintTimeoutRef.current = null;
+        }
+        unblockStateRef.current = null;
+        unblockFlashRef.current = false;
+        unblockStashRef.current = null;
+        unblockHistoryRef.current = [];
+        unblockInitialRef.current = [];
+        setUnblockState(null);
+        setUnblockFlash(false);
+        setUnblockHint(null);
+        setOppUnblock({ solved: 0, adjusted: 0 });
+    }, []);
+
+    const scheduleUnblockAdvance = useCallback((fromPuzzleIndex: number, attempt = 0) => {
+        if (unblockAdvanceTimeoutRef.current !== null) {
+            clearTimeout(unblockAdvanceTimeoutRef.current);
+        }
+        unblockAdvanceTimeoutRef.current = setTimeout(() => {
+            unblockAdvanceTimeoutRef.current = null;
+            const stash = unblockStashRef.current;
+            const cur = unblockStateRef.current;
+            if (stash && cur && stash.puzzleIndex === fromPuzzleIndex + 1) {
+                unblockStashRef.current = null;
+                unblockFlashRef.current = false;
+                setUnblockFlash(false);
+                adoptUnblockState(stash);
+                return;
+            }
+            // Server still generating the next puzzle: keep flashing and
+            // retry briefly; after ~12s give up and let the next echo adopt.
+            if (attempt < 40 && unblockFlashRef.current) {
+                scheduleUnblockAdvance(fromPuzzleIndex, attempt + 1);
+            } else {
+                unblockFlashRef.current = false;
+                setUnblockFlash(false);
+            }
+        }, attempt === 0 ? 700 : 300);
+    }, [adoptUnblockState]);
+
+    const mergeUnblockServerState = useCallback((incoming: UnblockState) => {
+        const local = unblockStateRef.current;
+        if (local && incoming.puzzleIndex !== local.puzzleIndex) {
+            if (
+                incoming.puzzleIndex === local.puzzleIndex + 1 &&
+                unblockFlashRef.current
+            ) {
+                // Solved-board flash is showing: stash the next puzzle for
+                // the scheduled advance instead of cutting the flash short.
+                unblockStashRef.current = incoming;
+                return;
+            }
+            if (incoming.puzzleIndex < local.puzzleIndex) return; // stale echo
+            adoptUnblockState(incoming);
+            return;
+        }
+        // Same puzzle (or first sighting): adopt wholesale. Local undo
+        // history and the restart snapshot survive same-puzzle echoes
+        // (adoptUnblockState only resets them on a puzzle change).
+        adoptUnblockState(incoming);
+    }, [adoptUnblockState]);
+
     // Flatten a payload's nextQuestion chain (quiz) into the local store.
     const storeQuestionChain = (q: QuestionPayload | null | undefined) => {
         let cur: QuestionPayload | null | undefined = q;
@@ -413,7 +524,7 @@ export default function DuelScreen() {
             return storedQuestionsRef.current.get(index) ?? null;
         }
         const seed = seedRef.current;
-        if (seed === null || gameType === "ttt" || gameType === "sudoku") return null;
+        if (seed === null || gameType === "ttt" || gameType === "sudoku" || gameType === "unblock") return null;
         if (gameType === "flags") {
             const count = questionCountRef.current;
             const key = `${seed}:${count}`;
@@ -546,6 +657,23 @@ export default function DuelScreen() {
                         msg.phase === "finished"
                     ) {
                         clearSudokuTransient();
+                    }
+                    if (
+                        msg.gameType !== "unblock" ||
+                        msg.phase === "lobby" ||
+                        msg.phase === "countdown" ||
+                        msg.phase === "finished"
+                    ) {
+                        clearUnblockTransient();
+                    }
+                    if (msg.gameType === "unblock") {
+                        const oppSnap = msg.players.find((p) => p.profileId !== myId);
+                        if (oppSnap?.puzzlesSolved !== undefined) {
+                            setOppUnblock({
+                                solved: oppSnap.puzzlesSolved,
+                                adjusted: oppSnap.adjustedMoves ?? 0,
+                            });
+                        }
                     }
 
                     if (msg.startedAt !== null) {
@@ -717,6 +845,7 @@ export default function DuelScreen() {
                     setTttPendingCell(null);
                     tttNextRoundSentRef.current = null;
                     clearSudokuTransient();
+                    clearUnblockTransient();
                     setMatchResult(null);
                     setMyRematchState("none");
                     setOppRematchState("none");
@@ -773,6 +902,24 @@ export default function DuelScreen() {
                     break;
                 }
 
+                case "unblock_state": {
+                    mergeUnblockServerState({
+                        puzzleIndex: msg.puzzleIndex,
+                        blocks: msg.blocks,
+                        optimalMoves: msg.optimalMoves,
+                        puzzlesTotal: msg.puzzlesTotal,
+                        completed: msg.completed,
+                        puzzleMoves: msg.puzzleMoves,
+                        totalMoves: msg.totalMoves,
+                        adjustedMoves: msg.adjustedMoves,
+                        hintsUsed: msg.hintsUsed,
+                    });
+                    if (phaseRef.current === "countdown") {
+                        setPhase("playing");
+                    }
+                    break;
+                }
+
                 case "score_update": {
                     for (const p of msg.players) {
                         // Stale echo (version below what this phone already
@@ -797,6 +944,12 @@ export default function DuelScreen() {
                             setPullCount(nextPulls);
                             setQuestionsAnswered(p.questionsAnswered);
                         } else {
+                            if (p.puzzlesSolved !== undefined) {
+                                setOppUnblock({
+                                    solved: p.puzzlesSolved,
+                                    adjusted: p.adjustedMoves ?? 0,
+                                });
+                            }
                             setLastOpponentScore(p.score);
                             setLastOpponentPullCount(p.pullCount);
                             setOpponent((prev) =>
@@ -904,12 +1057,16 @@ export default function DuelScreen() {
                         msg.code === "INVALID_VALUE" ||
                         msg.code === "CELL_FIXED" ||
                         msg.code === "ALREADY_FINISHED" ||
-                        msg.code === "MATCH_NOT_STARTED"
+                        msg.code === "MATCH_NOT_STARTED" ||
+                        msg.code === "INVALID_MOVE" ||
+                        msg.code === "HINT_LIMIT" ||
+                        msg.code === "NOTHING_TO_UNDO"
                     ) {
                         answeredQuestionRef.current = null;
                         tttPendingRef.current = null;
                         setSelectedOption(null);
                         setTttPendingCell(null);
+                        setUnblockHint(null);
                         // Sudoku selection deliberately survives errors/echoes:
                         // a rejected or duplicate tap must not lose focus.
                     } else if (msg.code === "UNAUTHORIZED") {
@@ -947,6 +1104,14 @@ export default function DuelScreen() {
                 clearTimeout(sudokuAdvanceTimeoutRef.current);
                 sudokuAdvanceTimeoutRef.current = null;
             }
+            if (unblockAdvanceTimeoutRef.current !== null) {
+                clearTimeout(unblockAdvanceTimeoutRef.current);
+                unblockAdvanceTimeoutRef.current = null;
+            }
+            if (unblockHintTimeoutRef.current !== null) {
+                clearTimeout(unblockHintTimeoutRef.current);
+                unblockHintTimeoutRef.current = null;
+            }
             unsubscribe();
             client.disconnect();
             if (clientRef.current === client) {
@@ -967,6 +1132,8 @@ export default function DuelScreen() {
         router,
         clearSudokuTransient,
         mergeSudokuServerState,
+        clearUnblockTransient,
+        mergeUnblockServerState,
     ]);
 
     // 3. Countdown & match timers (clock-skew compensated via client.getRemainingSeconds)
@@ -1202,6 +1369,130 @@ export default function DuelScreen() {
             // Focus moves to the next empty cell (wrapping) after a fill.
             setSudokuSelection(nextSudokuEmptyCell(state.givens, result.board, cellIndex));
         }
+    };
+
+    // --- Unblock handlers --------------------------------------------------
+    // Local-first: apply the shared validator instantly, send fire-and-forget;
+    // the DuelRoom re-validates, counts per-cell moves and stays authoritative.
+    const handleUnblockMove = useCallback(
+        (blockId: number, toX: number, toY: number) => {
+            if (activeGameType !== "unblock" || phase !== "playing") return;
+            if (unblockFlashRef.current) return;
+            const state = unblockStateRef.current;
+            if (!state || state.completed || !clientRef.current) return;
+            const block = state.blocks.find((b) => b.id === blockId);
+            if (!block) return;
+            const next = applyUnblockMove(state.blocks, blockId, toX, toY);
+            if (!next) return;
+            const dist = Math.abs(toX - block.x) + Math.abs(toY - block.y);
+            if (dist === 0) return;
+            unblockHistoryRef.current = [
+                ...unblockHistoryRef.current.slice(-299),
+                state.blocks.map((b) => ({ ...b })),
+            ];
+            const solved = isUnblockSolved(next);
+            const nextState: UnblockState = {
+                ...state,
+                blocks: next,
+                puzzleMoves: state.puzzleMoves + dist,
+                totalMoves: state.totalMoves + dist,
+                adjustedMoves: state.adjustedMoves + dist,
+            };
+            unblockStateRef.current = nextState;
+            setUnblockState(nextState);
+            setUnblockHint(null);
+            clientRef.current.unblockMove(state.puzzleIndex, blockId, toX, toY);
+            if (solved) {
+                playSound("correct");
+                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                const answered = state.puzzleIndex + 1;
+                shouldApplyScore(profileIdRef.current, answered);
+                setQuestionsAnswered(answered);
+                if (answered < state.puzzlesTotal) {
+                    unblockFlashRef.current = true;
+                    setUnblockFlash(true);
+                    scheduleUnblockAdvance(state.puzzleIndex);
+                }
+            } else {
+                playSound("tick");
+                Haptics.selectionAsync().catch(() => {});
+            }
+        },
+        [activeGameType, phase, scheduleUnblockAdvance]
+    );
+
+    const handleUnblockUndo = () => {
+        if (activeGameType !== "unblock" || phase !== "playing") return;
+        if (unblockFlashRef.current) return;
+        const state = unblockStateRef.current;
+        if (!state || state.completed || !clientRef.current) return;
+        const previous = unblockHistoryRef.current.pop();
+        if (!previous) return;
+        const nextState: UnblockState = { ...state, blocks: previous };
+        unblockStateRef.current = nextState;
+        setUnblockState(nextState);
+        setUnblockHint(null);
+        playSound("tick");
+        clientRef.current.unblockUndo(state.puzzleIndex);
+    };
+
+    const handleUnblockRestart = () => {
+        if (activeGameType !== "unblock" || phase !== "playing") return;
+        if (unblockFlashRef.current) return;
+        const state = unblockStateRef.current;
+        if (!state || state.completed || !clientRef.current) return;
+        const initial =
+            unblockInitialRef.current.length > 0
+                ? unblockInitialRef.current.map((b) => ({ ...b }))
+                : state.blocks;
+        unblockHistoryRef.current = [];
+        const nextState: UnblockState = {
+            ...state,
+            blocks: initial,
+            puzzleMoves: 0,
+            hintsUsed: 0,
+        };
+        unblockStateRef.current = nextState;
+        setUnblockState(nextState);
+        setUnblockHint(null);
+        playSound("tick");
+        clientRef.current.unblockRestart(state.puzzleIndex);
+    };
+
+    const handleUnblockHint = () => {
+        if (activeGameType !== "unblock" || phase !== "playing") return;
+        if (unblockFlashRef.current) return;
+        const state = unblockStateRef.current;
+        if (!state || state.completed || !clientRef.current) return;
+        if (state.hintsUsed >= UNBLOCK_HINTS_PER_PUZZLE) return;
+        const hint = findUnblockHint(state.blocks);
+        if (!hint) return;
+        const block = state.blocks.find((b) => b.id === hint.blockId);
+        if (!block) return;
+        const arrow = block.horizontal
+            ? hint.toX > block.x
+                ? "→"
+                : "←"
+            : hint.toY > block.y
+              ? "↓"
+              : "↑";
+        setUnblockHint({ blockId: hint.blockId, arrow });
+        const nextState: UnblockState = {
+            ...state,
+            hintsUsed: state.hintsUsed + 1,
+            adjustedMoves: state.adjustedMoves + UNBLOCK_HINT_MOVE_PENALTY,
+        };
+        unblockStateRef.current = nextState;
+        setUnblockState(nextState);
+        if (unblockHintTimeoutRef.current !== null) {
+            clearTimeout(unblockHintTimeoutRef.current);
+        }
+        unblockHintTimeoutRef.current = setTimeout(() => {
+            unblockHintTimeoutRef.current = null;
+            setUnblockHint(null);
+        }, 2500);
+        playSound("matched");
+        clientRef.current.unblockHint(state.puzzleIndex);
     };
 
     // After a round is decided (and the match is not), advance to the next
@@ -2536,6 +2827,154 @@ export default function DuelScreen() {
 
                                 <Text style={{ fontFamily: "Anton_400Regular", fontSize: 12, color: colors.black + "70", marginTop: spacing.md, textAlign: "center" }}>
                                     TAP A CELL, THEN A NUMBER · ROW OR BOX = +25
+                                </Text>
+                            </View>
+                        )}
+                    </View>
+                ) : activeGameType === "unblock" ? (
+                    <View style={{ flex: 1, justifyContent: "center", alignItems: "center", paddingBottom: spacing.xl }}>
+                        {!unblockState ? (
+                            <View
+                                style={{
+                                    backgroundColor: colors.white,
+                                    borderWidth: layout.cardBorderWidth,
+                                    borderColor: colors.black,
+                                    borderRadius: layout.borderRadius.xl,
+                                    paddingVertical: spacing.xl,
+                                    paddingHorizontal: spacing.md,
+                                    width: "100%",
+                                    minHeight: winHeight < 700 ? 120 : 180,
+                                    justifyContent: "center",
+                                    alignItems: "center",
+                                    gap: spacing.md,
+                                }}
+                            >
+                                <ActivityIndicator size="large" color={colors.black} />
+                                <Text style={{ fontFamily: "Anton_400Regular", fontSize: 22, color: colors.black, textAlign: "center" }}>
+                                    LOADING PUZZLE...
+                                </Text>
+                            </View>
+                        ) : unblockState.completed ? (
+                            <View style={{ alignItems: "center", width: "100%" }}>
+                                <Text style={{ fontFamily: "Anton_400Regular", fontSize: 28, color: colors.white, textAlign: "center" }}>
+                                    🏁 YOU SOLVED ALL {unblockState.puzzlesTotal} PUZZLES!
+                                </Text>
+                                <Text style={{ fontFamily: "Anton_400Regular", fontSize: 16, color: colors.white + "80", textAlign: "center", marginTop: 4 }}>
+                                    WAITING FOR OPPONENT TO FINISH... ⏳
+                                </Text>
+                            </View>
+                        ) : (
+                            <View style={{ width: "100%", maxWidth: 400, alignItems: "center" }}>
+                                <View
+                                    style={{
+                                        backgroundColor: colors.wrong,
+                                        borderWidth: layout.cardBorderWidth,
+                                        borderColor: colors.black,
+                                        borderRadius: layout.borderRadius.pill,
+                                        paddingVertical: spacing.sm,
+                                        paddingHorizontal: spacing.lg,
+                                        marginBottom: spacing.md,
+                                        shadowColor: colors.black,
+                                        shadowOffset: { width: 4, height: 4 },
+                                        shadowOpacity: 1,
+                                        shadowRadius: 0,
+                                        elevation: 4,
+                                    }}
+                                >
+                                    <Text style={{ fontFamily: "Anton_400Regular", fontSize: 20, color: colors.white, textAlign: "center" }}>
+                                        {`PUZZLE ${unblockState.puzzleIndex + 1}/${unblockState.puzzlesTotal} · PAR ${unblockState.optimalMoves}`}
+                                    </Text>
+                                </View>
+
+                                <UnblockBoard
+                                    blocks={unblockState.blocks}
+                                    cellSize={Math.min(352, winWidth - 80) / 6}
+                                    disabled={phase !== "playing" || unblockFlash}
+                                    hintBlockId={unblockHint?.blockId ?? null}
+                                    hintArrow={unblockHint?.arrow ?? null}
+                                    solvedFlash={unblockFlash}
+                                    onMove={handleUnblockMove}
+                                />
+
+                                <Text style={{ fontFamily: "Anton_400Regular", fontSize: 14, color: colors.white, marginTop: spacing.md, textAlign: "center" }}>
+                                    {`MOVES ${unblockState.puzzleMoves} · TOTAL ${unblockState.adjustedMoves}`}
+                                </Text>
+                                <Text style={{ fontFamily: "Anton_400Regular", fontSize: 13, color: colors.purple, marginTop: 4, textAlign: "center" }}>
+                                    {`⚡ ${oppDisplayedName.toUpperCase()}: ${oppUnblock.solved}/${unblockState.puzzlesTotal} SOLVED · ${oppUnblock.adjusted} MOVES`}
+                                </Text>
+
+                                <View style={{ flexDirection: "row", gap: spacing.sm, marginTop: spacing.md, width: "100%" }}>
+                                    <TouchableOpacity
+                                        activeOpacity={0.85}
+                                        onPress={handleUnblockUndo}
+                                        style={{
+                                            flex: 1,
+                                            paddingVertical: spacing.sm,
+                                            backgroundColor: colors.blue,
+                                            borderWidth: layout.cardBorderWidth,
+                                            borderColor: colors.black,
+                                            borderRadius: layout.borderRadius.lg,
+                                            alignItems: "center",
+                                            shadowColor: colors.black,
+                                            shadowOffset: { width: 3, height: 3 },
+                                            shadowOpacity: 1,
+                                            shadowRadius: 0,
+                                            elevation: 3,
+                                        }}
+                                    >
+                                        <Text style={{ fontFamily: "Anton_400Regular", fontSize: 16, color: colors.black }}>
+                                            ↩ UNDO
+                                        </Text>
+                                    </TouchableOpacity>
+                                    <TouchableOpacity
+                                        activeOpacity={0.85}
+                                        onPress={handleUnblockHint}
+                                        disabled={unblockState.hintsUsed >= UNBLOCK_HINTS_PER_PUZZLE}
+                                        style={{
+                                            flex: 1,
+                                            paddingVertical: spacing.sm,
+                                            backgroundColor: unblockState.hintsUsed >= UNBLOCK_HINTS_PER_PUZZLE ? colors.offwhite : colors.yellow,
+                                            borderWidth: layout.cardBorderWidth,
+                                            borderColor: colors.black,
+                                            borderRadius: layout.borderRadius.lg,
+                                            alignItems: "center",
+                                            shadowColor: colors.black,
+                                            shadowOffset: { width: 3, height: 3 },
+                                            shadowOpacity: unblockState.hintsUsed >= UNBLOCK_HINTS_PER_PUZZLE ? 0 : 1,
+                                            shadowRadius: 0,
+                                            elevation: unblockState.hintsUsed >= UNBLOCK_HINTS_PER_PUZZLE ? 0 : 3,
+                                        }}
+                                    >
+                                        <Text style={{ fontFamily: "Anton_400Regular", fontSize: 16, color: colors.black }}>
+                                            {`💡 HINT ${UNBLOCK_HINTS_PER_PUZZLE - unblockState.hintsUsed}`}
+                                        </Text>
+                                    </TouchableOpacity>
+                                    <TouchableOpacity
+                                        activeOpacity={0.85}
+                                        onPress={handleUnblockRestart}
+                                        style={{
+                                            flex: 1,
+                                            paddingVertical: spacing.sm,
+                                            backgroundColor: colors.orange,
+                                            borderWidth: layout.cardBorderWidth,
+                                            borderColor: colors.black,
+                                            borderRadius: layout.borderRadius.lg,
+                                            alignItems: "center",
+                                            shadowColor: colors.black,
+                                            shadowOffset: { width: 3, height: 3 },
+                                            shadowOpacity: 1,
+                                            shadowRadius: 0,
+                                            elevation: 3,
+                                        }}
+                                    >
+                                        <Text style={{ fontFamily: "Anton_400Regular", fontSize: 16, color: colors.black }}>
+                                            ⟳ RESTART
+                                        </Text>
+                                    </TouchableOpacity>
+                                </View>
+
+                                <Text style={{ fontFamily: "Anton_400Regular", fontSize: 12, color: colors.white + "90", marginTop: spacing.md, textAlign: "center" }}>
+                                    DRAG BLOCKS · SLIDE THE RED BLOCK OUT THE › EXIT · HINT = +5 MOVES
                                 </Text>
                             </View>
                         )}

@@ -402,6 +402,7 @@ export default function LobbyScreen() {
             flags: "Flag Guessing",
             ttt: "Tic-Tac-Toe",
             sudoku: "Sudoku",
+            unblock: "Unblock",
         };
         try {
             await Share.share({
@@ -532,7 +533,9 @@ export default function LobbyScreen() {
                                   ? "TIC TAC TOE LOBBY"
                                   : activeGameType === "sudoku"
                                     ? "SUDOKU LOBBY"
-                                    : "MATH DUEL LOBBY"}
+                                    : activeGameType === "unblock"
+                                      ? "UNBLOCK LOBBY"
+                                      : "MATH DUEL LOBBY"}
                     </Text>
                 </Animated.View>
             </View>

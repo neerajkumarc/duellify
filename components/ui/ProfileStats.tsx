@@ -12,6 +12,7 @@ const MODE_LABELS: Record<GameType, string> = {
   flags: "FLAGS",
   ttt: "TIC TAC",
   sudoku: "SUDOKU",
+  unblock: "UNBLOCK",
 };
 
 // Same emoji assets as the home tiles / challenge picker.
@@ -22,6 +23,7 @@ const MODE_EMOJIS: Record<GameType, string> = {
   flags: "🌍",
   ttt: "❌⭕",
   sudoku: "🔢",
+  unblock: "🧱",
 };
 
 function modeEmoji(gameType: string): string {

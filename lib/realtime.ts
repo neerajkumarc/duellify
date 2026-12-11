@@ -25,7 +25,9 @@ export type {
   RoomPhase,
   SudokuState,
   TttSnapshot,
+  UnblockState,
 } from "../shared/protocol";
+export type { UnblockBlock } from "../shared/unblock";
 
 export { MODE_DURATION_MS } from "../shared/protocol";
 
@@ -590,6 +592,22 @@ export class DuelRoomClient {
 
   sudokuMove(puzzleIndex: number, cellIndex: number, value: number): void {
     this.send({ type: "sudoku_move", puzzleIndex, cellIndex, value }, true);
+  }
+
+  unblockMove(puzzleIndex: number, blockId: number, toX: number, toY: number): void {
+    this.send({ type: "unblock_move", puzzleIndex, blockId, toX, toY }, true);
+  }
+
+  unblockUndo(puzzleIndex: number): void {
+    this.send({ type: "unblock_undo", puzzleIndex }, true);
+  }
+
+  unblockRestart(puzzleIndex: number): void {
+    this.send({ type: "unblock_restart", puzzleIndex }, true);
+  }
+
+  unblockHint(puzzleIndex: number): void {
+    this.send({ type: "unblock_hint", puzzleIndex }, true);
   }
 
   requestRematch(tzOffsetMinutes?: number): void {

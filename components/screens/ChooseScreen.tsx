@@ -392,6 +392,27 @@ export function ChooseScreen({
           </TouchableOpacity>
         </Animated.View>
 
+        {/* Unblock Card */}
+        <Animated.View entering={FadeInDown.delay(209).springify()} style={{ width: "50%", paddingLeft: 6 }}>
+          <TouchableOpacity
+            onPress={() => {
+              setSelectedGame("unblock");
+              setScreenState("duel-options");
+            }}
+            activeOpacity={0.85}
+            style={styles.gameTile}
+          >
+            <View style={[styles.tileAccentCircle, { backgroundColor: colors.wrong + "45" }]} />
+            <View style={[styles.tileAccentCircleBR, { backgroundColor: colors.wrong + "22" }]} />
+            <Text style={[styles.tileEmoji, { fontSize: 46 }]}>🧱</Text>
+            <View style={styles.tileText}>
+              <Tag label="PUZZLE" color="orange" fontSize={9} style={{ marginBottom: 6 }} />
+              <Text style={styles.tileTitle} numberOfLines={2}>UNBLOCK</Text>
+              <Text style={styles.tileSubtitle}>SLIDE THE RED BLOCK OUT</Text>
+            </View>
+          </TouchableOpacity>
+        </Animated.View>
+
         {/* Custom Topic Card (right cell beside Tic Tac Toe) */}
         <Animated.View entering={FadeInDown.delay(210).springify()} style={{ width: "50%", paddingLeft: 6 }}>
           <TouchableOpacity
